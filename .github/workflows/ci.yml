@@ -187,7 +187,8 @@ jobs:
   # 実装は `frontend/src/app/api/v1/**`。DB が要るのでここでだけ実行する。
   # ダミーデータのみ（実在の名刺・連絡先は使わない）。
   api-e2e:
-    runs-on: ubuntu-latest
+    # Playwright の Chromium は 26.04 に未対応（2026-11-29 時点）。24.04 に固定する。
+    runs-on: ubuntu-24.04
 
     steps:
       - uses: actions/checkout@v4
