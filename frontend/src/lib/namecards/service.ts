@@ -10,6 +10,10 @@ import {
   tags,
 } from "@/db/schema";
 import { getDb } from "@/lib/db/client";
+import { relationshipPaths } from "@/lib/relationships/paths";
+import { ServiceError } from "@/lib/service-error";
+
+export { ServiceError };
 
 export type ContactInput = {
   type: string;
@@ -46,48 +50,11 @@ const SORT_FIELDS = {
 
 export type SortField = keyof typeof SORT_FIELDS;
 
-export class ServiceError extends Error {
-  constructor(
-    public status: number,
-    public detail: string,
-  ) {
-    super(detail);
-  }
-}
-
 function sortColumn(sortBy: string) {
   if (!(sortBy in SORT_FIELDS)) {
     return null;
   }
   return SORT_FIELDS[sortBy as SortField];
-}
-
-/** ユーザーの Relationship 全件から full_path を作る（N+1 回避）。 */
-async function relationshipPaths(userId: number): Promise<Map<number, string>> {
-  const db = getDb();
-  const rows = await db
-    .select({
-      id: relationships.id,
-      parentId: relationships.parentId,
-      name: relationships.name,
-    })
-    .from(relationships)
-    .where(eq(relationships.userId, userId));
-  const byId = new Map(rows.map((row) => [row.id, row]));
-  const paths = new Map<number, string>();
-  const build = (id: number, seen: Set<number>): string => {
-    const cached = paths.get(id);
-    if (cached) return cached;
-    const row = byId.get(id);
-    if (!row || seen.has(id)) return "";
-    seen.add(id);
-    const parent = row.parentId ? build(row.parentId, seen) : "";
-    const path = parent ? `${parent}/${row.name}` : row.name;
-    paths.set(id, path);
-    return path;
-  };
-  for (const row of rows) build(row.id, new Set());
-  return paths;
 }
 
 type BaseRow = typeof nameCards.$inferSelect;

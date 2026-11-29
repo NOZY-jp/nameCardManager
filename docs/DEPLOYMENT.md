@@ -277,6 +277,9 @@ Next.js 単一アプリへの刷新（`docs/plans/nextjs-fullstack-rebuild.md`�
 ### Phase 6 切替チェックリスト（人の承認が必要）
 
 - [ ] nginx の `name_nozyjp` server ブロックに **`client_max_body_size 10M;` を追加**（現状は未指定＝1M）
+  > **JSON インポートのサイズ**（Phase 5 実測）: 1,000名刺で**約0.33MB**、10,000名刺で**約3.3MB**（レスポンスはそれぞれ約0.6MB・約6.1MB）。
+  > 画像は 10MB 制限だが、**JSON は `client_max_body_size` の影響を受ける**ため、現行の 1M のままだと 10,000件のインポートは **413**、1,000件は通る。
+  > 10M に上げれば 10,000件（約3.3MB）も通る。これを超える件数を想定するなら Phase 6 で上限値を再検討する。
 - [ ] `sudo nginx -t` → `sudo systemctl reload nginx`
 - [ ] **マージ前に** `.env` に **`AUTH_SECRET`**（`openssl rand -base64 32`、`SECRET_KEY` とは別値）・`DATABASE_URL`（`POSTGRES_PASSWORD` から組み立て）・`IMAGE_DIR` を設定し、`cut -d= -f1 .env | grep -E '^(AUTH_SECRET|DATABASE_URL|IMAGE_DIR)$'` と `docker compose config >/dev/null && echo OK` で確認する（未設定だと `docker compose build` の補間エラーで CD が失敗し、ロールバック＋再試行抑止30分になる）
 - [ ] `.env` / `.env.prod` に `DATABASE_URL` 用の `POSTGRES_PASSWORD`・`SECRET_KEY`・`VERTEX_*` を揃える（変数名は `.env.example`）
@@ -285,6 +288,16 @@ Next.js 単一アプリへの刷新（`docs/plans/nextjs-fullstack-rebuild.md`�
 - [ ] `docker compose ps` で **frontend が `(healthy)`** であることを確認する（`deploy.sh` はコンテナの Docker healthcheck を見ていないため、切替前にここで確認する。`docker inspect --format '{{.State.Health.Status}}' $(docker compose ps -q frontend)`）
 - [ ] `/api/` の転送先を新実装へ変更
 - [ ] 画像アップロード（1MB 超）が 413 にならないことを確認
+- [ ] **`db` イメージを再ビルドした場合**（`docker compose build db` は**短時間の DB 停止**を伴う）は、起動後に pg_bigm が生きていることを確認する（今回は `docker/postgres` を `with_llvm=no` でビルドするよう変えたため）:
+  ```bash
+  # 拡張のバージョン（既存は 1.2）
+  docker compose exec db psql -U namecard_user -d namecard -c "SELECT extversion FROM pg_extension WHERE extname='pg_bigm'"
+  # `=%` 演算子（類似度）が使える
+  docker compose exec db psql -U namecard_user -d namecard -c "SELECT 'Tanaka' =% 'ana' AS works"
+  # GIN 索引（gin_bigm_ops）が残っている
+  docker compose exec db psql -U namecard_user -d namecard -c "SELECT count(*) FROM pg_indexes WHERE tablename='name_cards' AND indexdef LIKE '%gin_bigm_ops%'"
+  ```
+  > `LIKE '%q%'` の検索は `pg_trgm` の索引で行う（Phase 3）。pg_bigm の GIN は既存スキーマ一致のために残しているもので、検索には使わない。
 
 この間も `main` へのマージで `deploy.sh` が動く。`deploy/` の `webhook.py`・`install.sh`・systemd unit はデプロイ時に自動同期される（差分があるときだけ再起動）。`deploy.sh` 自身は実行中の書き換えを避けるため自動更新せず、差分は `deploy.log` の警告にだけ出る。`deploy.sh` を変えたときは `~/nameCardManager/deploy/install.sh` を1回手で実行する。
 
@@ -307,6 +320,11 @@ docker compose ps
 ```
 
 起動後の構成は `frontend`（`127.0.0.1:3001`→3000）、`backend`（`127.0.0.1:8000`）、`ocr`（`127.0.0.1:8100`）、`db`（`127.0.0.1:5432`）の4コンテナ。
+
+> **`db` イメージ（`docker/postgres`）**: pg_bigm をソースからビルドする。LLVM の bitcode（`.bc`）は
+> `make USE_PGXS=1 with_llvm=no` で作らない。公式 `postgres:16-alpine` の `LLVM_BINPATH` は特定バージョン
+> （例 `/usr/lib/llvm19/bin`）で固定されており、alpine 側の clang/llvm の版が変わると bitcode のビルドが
+> `Error 127` で落ちるため（2026-11-29 に CI で発生）。pg_bigm は bitcode 不要（`.so` だけで動く）。
 
 ## 自動デプロイ（CD）
 
