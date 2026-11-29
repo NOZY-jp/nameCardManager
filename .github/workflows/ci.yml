@@ -236,7 +236,10 @@ jobs:
         working-directory: frontend
         run: pnpm exec playwright install --with-deps chromium
 
-      - name: Run API E2E (tags / relationships / export-import)
+      # Phase 2〜5 で作った API の E2E を全部実行する。
+      # 認証レート制限の既定は 1分5回なので、ここでは上限を上げて
+      # 「レート制限そのもの」の検証（次のステップ）と分ける。
+      - name: Run API E2E (auth / namecards / images / export-import / relationships / tags)
         working-directory: frontend
         env:
           DATABASE_URL: postgresql://namecard_user:dummy@127.0.0.1:5432/namecard
@@ -245,11 +248,24 @@ jobs:
           LEGACY_JWT_SWITCH_DATE: "2026-01-01"
           IMAGE_DIR: ${{ github.workspace }}/frontend/uploads/images
           OCR_PROVIDER: none
+          # このステップの多くのログインで 429 にならないよう上限を上げる
+          AUTH_RATE_LIMIT_PER_MINUTE: "1000"
+          AUTH_RATE_LIMIT_PER_15_MINUTES: "5000"
         run: |
-          pnpm exec playwright test --project=chromium \
-            e2e/tags-api.spec.ts \
-            e2e/relationships-api.spec.ts \
-            e2e/export-import-api.spec.ts
+          pnpm exec playwright test --project=chromium             e2e/auth-api.spec.ts             e2e/namecards-api.spec.ts             e2e/images-api.spec.ts             e2e/tags-api.spec.ts             e2e/relationships-api.spec.ts             e2e/export-import-api.spec.ts
+
+      # レート制限は既定値（1分5回 / 15分20回）で検証する。
+      # Playwright の webServer はステップごとに別プロセスで起動するため、
+      # 上のステップの上限設定はここに引き継がれない（レート制限の env を渡さない）。
+      - name: Run API E2E (rate limit, default limits)
+        working-directory: frontend
+        env:
+          DATABASE_URL: postgresql://namecard_user:dummy@127.0.0.1:5432/namecard
+          AUTH_SECRET: ci-dummy-auth-secret
+          SECRET_KEY: ci-dummy-secret-key
+          IMAGE_DIR: ${{ github.workspace }}/frontend/uploads/images
+          OCR_PROVIDER: none
+        run: pnpm exec playwright test --project=chromium e2e/auth-rate-limit-api.spec.ts
 
       - name: Dump server log on failure
         if: failure()

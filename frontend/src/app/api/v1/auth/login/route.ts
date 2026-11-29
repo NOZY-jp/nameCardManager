@@ -6,6 +6,7 @@ import {
   signLegacyAccessToken,
 } from "@/lib/auth/legacy-token";
 import { verifyPassword } from "@/lib/auth/password";
+import { authRateLimit } from "@/lib/auth/rate-limit";
 import { findUserByEmail } from "@/lib/auth/users";
 
 /**
@@ -17,6 +18,10 @@ import { findUserByEmail } from "@/lib/auth/users";
  * Auth.js セッショントークンとは別物。セッショントークンは本文に出さない。
  */
 export async function POST(request: Request): Promise<NextResponse> {
+  // IP 単位のレート制限（成功・失敗の両方を数える）
+  const limited = authRateLimit(request);
+  if (limited) return limited;
+
   let body: unknown;
   try {
     body = await request.json();

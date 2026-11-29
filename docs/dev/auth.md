@@ -35,6 +35,27 @@ Cookie 属性（`src/lib/auth/config.ts`）:
 | `JWT_EXPIRE_MINUTES` | 本文 `access_token` の有効分数（既定 60） |
 | `LEGACY_JWT_SWITCH_DATE` | 切替日（`YYYY-MM-DD`）。未設定なら旧 JWT を受理しない |
 | `LEGACY_JWT_GRACE_DAYS` | 互換期間の日数（既定 14） |
+| `AUTH_RATE_LIMIT_PER_MINUTE` | 認証 API のレート制限（1 分あたりの上限。既定 5） |
+| `AUTH_RATE_LIMIT_PER_15_MINUTES` | 認証 API のレート制限（15 分あたりの上限。既定 20） |
+
+## レート制限（`POST /api/v1/auth/login` / `register`）
+
+実装: `src/lib/auth/rate-limit.ts`。
+
+| 項目 | 仕様 |
+| --- | --- |
+| キー | クライアント IP。`X-Forwarded-For` の**先頭** → `X-Real-IP` → `unknown`（64 文字で切る） |
+| 窓 | スライディングウィンドウ 2 本（**1 分** / **15 分**） |
+| 既定値 | 1 分 **5 回**、15 分 **20 回**（環境変数で変更可） |
+| 数えるもの | **成功・失敗の両方**（ブルートフォース対策。401 でもカウントする） |
+| 超過時 | **429** `{"detail":"Too many requests"}` ＋ `Retry-After`（秒） |
+| ストア | **プロセス内**（`globalThis` の Map。単一インスタンス前提）。最大 **10,000 IP** を追跡し、超過時は最終アクセスが古いものから追い出す。IP ごとの履歴も上限件数で打ち切る |
+| 拒否時の記録 | しない（拒否で待ち時間が延びないようにする） |
+
+- レート制限は `/api/v1/*` のうち **認証の 2 エンドポイントだけ**に適用する（既存 FastAPI の挙動は変えない）。
+- 本番の前段は nginx（`proxy_set_header X-Forwarded-For` 設定済み）なので、実際のクライアント IP で分かれる。
+  `X-Forwarded-For` を付与しない経路では全員が `unknown` 扱いになりうるため、前段の設定を変えないこと。
+- **複数インスタンスに増やすと制限がインスタンスごとに分かれる**。スケール時は Redis 等の外部ストアに移す（要設計）。
 
 ## 旧 JWT の互換（Phase 6）
 

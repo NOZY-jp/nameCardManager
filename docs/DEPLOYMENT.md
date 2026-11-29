@@ -326,6 +326,12 @@ docker compose ps
 > （例 `/usr/lib/llvm19/bin`）で固定されており、alpine 側の clang/llvm の版が変わると bitcode のビルドが
 > `Error 127` で落ちるため（2026-11-29 に CI で発生）。pg_bigm は bitcode 不要（`.so` だけで動く）。
 
+> **認証 API のレート制限はプロセス内ストア**（`src/lib/auth/rate-limit.ts`、既定 1分5回 / 15分20回）。
+> frontend は**単一インスタンス前提**で、再起動・再デプロイでカウントはリセットされる。
+> `docker compose up -d --scale frontend=2` のように台数を増やすと制限がインスタンス単位に分かれるため、
+> スケールする場合は Redis 等の外部ストアへ移すこと（`X-Forwarded-For` が無いと全員 `unknown` 扱いになる点も注意）。
+> 上限は `.env` の `AUTH_RATE_LIMIT_PER_MINUTE` / `AUTH_RATE_LIMIT_PER_15_MINUTES` で変えられる。
+
 ## 自動デプロイ（CD）
 
 `main` に push すると、**GitHub webhook → Cloudflare Tunnel → サーバー上の受信サービス**の順に伝わり、自動で本番へ反映される。GitHub の経路から SSH を開けず、sudo も不要。
