@@ -1,0 +1,17 @@
+# ビルドコンテキストから外すもの。
+# node_modules を除外しないと、ホスト（Windows など）で install 済みの実体が
+# deps ステージの musl/glibc 向け node_modules を上書きし、sharp がロードできない
+# イメージができてしまう。必ず除外する。
+node_modules
+.pnpm-store
+.next
+out
+coverage
+test-results
+playwright-report
+blob-report
+*.log
+.env
+.env.*
+!.env.example
+.git

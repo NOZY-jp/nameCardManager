@@ -7,9 +7,37 @@ services:
         - NEXT_PUBLIC_API_BASE_URL=/api/v1
     ports:
       - "127.0.0.1:3001:3000"
+    # 値は書かない。実値はリポジトリ直下の .env（${VAR} 展開用）と .env.prod（コンテナ内）に置く。
     environment:
       - NODE_ENV=production
       - NEXT_PUBLIC_API_BASE_URL=/api/v1
+      - DATABASE_URL=postgresql://namecard_user:${POSTGRES_PASSWORD}@db:5432/namecard
+      # Auth.js の署名鍵。未設定だと全ルートが MissingSecret で 500 になるため、未設定なら起動させない。
+      - AUTH_SECRET=${AUTH_SECRET:?AUTH_SECRET を .env に設定してください（openssl rand -base64 32）}
+      - SECRET_KEY=${SECRET_KEY:-}
+      - IMAGE_DIR=${IMAGE_DIR:-/app/uploads/images}
+      - JWT_EXPIRE_MINUTES=${JWT_EXPIRE_MINUTES:-60}
+      - AUTH_SESSION_MAX_AGE_DAYS=${AUTH_SESSION_MAX_AGE_DAYS:-30}
+      - LEGACY_JWT_SWITCH_DATE=${LEGACY_JWT_SWITCH_DATE:-}
+      - LEGACY_JWT_GRACE_DAYS=${LEGACY_JWT_GRACE_DAYS:-}
+      - OCR_PROVIDER=${OCR_PROVIDER:-none}
+      - OCR_STRICT_FAILURE=${OCR_STRICT_FAILURE:-false}
+      - VERTEX_PROJECT=${VERTEX_PROJECT:-}
+      - VERTEX_LOCATION=${VERTEX_LOCATION:-global}
+      - VERTEX_MODEL=${VERTEX_MODEL:-gemini-3.1-flash-lite}
+      - GOOGLE_APPLICATION_CREDENTIALS=/app/secrets/vertex-sa.json
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+    # backend と同じ uploads の実体を読み書きする（webp / サムネイルの保存先）
+    volumes:
+      - upload_data:/app/uploads
+      - ./secrets/vertex-sa.json:/app/secrets/vertex-sa.json:ro
+    healthcheck:
+      # 画像APIは未認証で 401 を返す（AUTH_SECRET 未設定・sharp のロード失敗なら 500 になる）
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/api/v1/images/1').then((r)=>{process.exit(r.status===401?0:1)}).catch(()=>{process.exit(1)})\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 40s
     depends_on:
       backend:
         condition: service_started
