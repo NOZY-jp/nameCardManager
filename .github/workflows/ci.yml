@@ -105,3 +105,48 @@ jobs:
       - name: Build
         working-directory: frontend
         run: pnpm build
+
+  # ──────────────────────────────────────────────
+  # Frontend イメージ（alpine = musl）: sharp / libvips のロード確認
+  # ──────────────────────────────────────────────
+  # 上の frontend ジョブは glibc（ubuntu）なので、musl 固有の不具合は検出できない。
+  # 本番と同じ target: runner をビルドし、コンテナ内で sharp を実際に動かして確認する。
+  # Next.js の standalone 出力は libvips の共有ライブラリを含めないため、この経路の
+  # 検証がないと「本番だけ 500」が再発する（Dockerfile の smoke test と二重に確認）。
+  frontend-image:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build runner image (alpine / musl)
+        uses: docker/build-push-action@v6
+        with:
+          context: frontend
+          target: runner
+          load: true
+          tags: namecard-frontend:ci
+          build-args: |
+            NEXT_PUBLIC_API_BASE_URL=/api/v1
+          cache-from: type=gha,scope=frontend-runner
+          cache-to: type=gha,mode=max,scope=frontend-runner
+
+      - name: Verify sharp on musl (load / webp / resize)
+        run: |
+          docker run --rm namecard-frontend:ci node -e '
+            const sharp = require("sharp");
+            const { versions } = sharp;
+            console.log("sharp", versions.sharp, "libvips", versions.vips);
+            sharp({ create: { width: 640, height: 400, channels: 3, background: "#fff" } })
+              .webp({ quality: 85 })
+              .toBuffer()
+              .then((b) => sharp(b).resize(300, 188, { fit: "cover" }).webp({ quality: 80 }).toBuffer())
+              .then((b) => {
+                if (!b.length) throw new Error("resize produced empty output");
+                console.log("webp + resize ok:", b.length, "bytes");
+              })
+              .catch((e) => { console.error(e); process.exit(1); });
+          '

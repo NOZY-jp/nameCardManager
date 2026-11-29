@@ -1,6 +1,19 @@
 packages:
   - .
 
+# 本番は alpine（musl）/ linux x64、開発は Windows x64。
+# 他プラットフォーム向けの optional dependency（sharp のネイティブ実装と libvips）を
+# ロックファイルから落とさず、どの環境で install しても同じ解決ができるようにする。
+supportedArchitectures:
+  os:
+    - linux
+    - win32
+  cpu:
+    - x64
+  libc:
+    - glibc
+    - musl
+
 allowBuilds:
   '@parcel/watcher': true
   esbuild: true

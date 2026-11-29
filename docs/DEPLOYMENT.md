@@ -80,6 +80,9 @@ POSTGRES_PASSWORD=...            # openssl rand -base64 24
 # --- JWT ---
 SECRET_KEY=...                   # openssl rand -hex 32
 
+# --- Auth.js（Next.js のセッション署名鍵。SECRET_KEY とは別物） ---
+AUTH_SECRET=...                  # openssl rand -base64 32
+
 # --- OCR（プロバイダ切替） ---
 # ndl    : 自前の ocr-service（NDLOCR-Lite）。無料・縦書き対応・画像は外部に出ない
 # bedrock: Amazon Bedrock（後払い・画像1枚230トークン固定）
@@ -114,11 +117,69 @@ GEMINI_API_KEY=
 | `AWS_ACCESS_KEY_ID` / `AWS_SECRET_ACCESS_KEY` | Bedrock を呼ぶ IAM 資格情報（`.env.prod` は 600 で保存） |
 | `GEMINI_API_KEY` | `OCR_PROVIDER=gemini` のときのみ使う |
 | `NEXT_PUBLIC_API_BASE_URL` | フロントの API ベース。nginx 経由の相対パス `/api/v1`（**ビルド時に埋め込まれる**） |
+| `AUTH_SECRET` | Auth.js のセッション Cookie 署名鍵（`SECRET_KEY` とは別物。**未設定だと全ルート 500**） |
+| `DATABASE_URL` | Next.js 側の DB 接続（postgres.js 用。`postgresql://…` で `+psycopg` を付けない） |
+| `IMAGE_DIR` | 画像の実体ディレクトリ。backend と同じ `/app/uploads/images`（uploads ボリュームを共用） |
+| `JWT_EXPIRE_MINUTES` / `AUTH_SESSION_MAX_AGE_DAYS` | 旧JWT の有効分数（60）/ セッション Cookie の日数（30） |
+| `LEGACY_JWT_SWITCH_DATE` / `LEGACY_JWT_GRACE_DAYS` | 旧JWT 互換の開始日（未設定なら受理しない）/ 猶予日数（14） |
+
+変数の一覧はリポジトリ直下の `.env.example`（変数名のみ）にある。
 
 `NEXT_PUBLIC_API_BASE_URL` はビルド時に埋め込まれるため、変更する場合は `docker compose build` の前に設定する。
 
 > **`.env` と `.env.prod` の使い分け**
-> `docker compose` の `${VAR}` 展開はプロジェクト直下の `.env` を読む。`env_file: .env.prod` はコンテナ内の環境変数用で、`environment:` の値が優先される。そのため OCR の切替値は両方に同じ内容を置く。`.env` には `POSTGRES_PASSWORD` と `SECRET_KEY` も必要（`DATABASE_URL` の組み立てに使う）。どちらも Git 管理外・600。
+> `docker compose` の `${VAR}` 展開はプロジェクト直下の `.env` を読む。`env_file: .env.prod` はコンテナ内の環境変数用で、`environment:` の値が優先される。そのため OCR の切替値は両方に同じ内容を置く。`.env` には `POSTGRES_PASSWORD`・`SECRET_KEY`・**`AUTH_SECRET`** も必要（`DATABASE_URL` の組み立てと frontend の起動に使う）。どちらも Git 管理外・600。
+
+### frontend コンテナの環境変数とボリューム（Phase 4b）
+
+Phase 4（画像と OCR）のマージ直後、本番の frontend コンテナは次の理由で壊れていた。現在は `docker-compose.yml` で次を設定している。
+
+| 項目 | 設定 | 理由 |
+| --- | --- | --- |
+| `DATABASE_URL` / `AUTH_SECRET` / `SECRET_KEY` | `${VAR}` 参照（値を書かない） | 未設定だと認証・DB アクセスが 500 になる。`AUTH_SECRET` は `${AUTH_SECRET:?}` で**未設定なら `docker compose` が先に止まる** |
+| `IMAGE_DIR=/app/uploads/images` | 既定値 | backend と同じ画像ディレクトリ |
+| `volumes: upload_data:/app/uploads` | backend と**同じボリューム**（rw） | 画像とサムネイルの保存・配信を両方から行う |
+| `./secrets/vertex-sa.json:/app/secrets/vertex-sa.json:ro` | backend と同じマウント | `OCR_PROVIDER=vertex` のとき Next.js のサーバー側から Vertex を呼ぶ |
+| `OCR_PROVIDER` / `VERTEX_*` / `GEMINI_API_KEY` | `${VAR}` 参照 | OCR の切替（既定 `none`） |
+
+### マージ前の `.env` 投入（PR #16 を main に入れる前に必須）
+
+`docker-compose.yml` の frontend は `${AUTH_SECRET:?}` を含むため、**`.env` に値が無いと `docker compose build` の時点で補間エラーになる**。main にマージされると `deploy.sh` が動くので、**この順で先に `.env` を整えてからマージする**。未設定のままマージすると **CD が失敗し、ロールバック＋再試行抑止（30分）** が発生する。
+
+1. `~/nameCardManager/.env` に次の3つを設定する（`.env` は Git 管理外・600）。
+   - `AUTH_SECRET` — `openssl rand -base64 32` で生成（`SECRET_KEY` とは別値）
+   - `DATABASE_URL` — `.env` の `POSTGRES_PASSWORD` から組み立てる（`docker compose` が `postgresql://namecard_user:<POSTGRES_PASSWORD>@db:5432/namecard` を渡すので、compose 経由なら追加設定は不要。別ホストの DB を使う場合だけ明示する）
+   - `IMAGE_DIR=/app/uploads/images`（既定値と同じ。変更しないなら未設定でもよい）
+2. キーが**在る**ことだけを確認する（**値は表示しない**）:
+
+   ```bash
+   cut -d= -f1 .env | grep -E '^(AUTH_SECRET|DATABASE_URL|IMAGE_DIR)$'
+   docker compose config >/dev/null && echo OK
+   ```
+
+3. `docker compose config` が通ってから PR をマージする。
+
+**`GEMINI_API_KEY` の供給元**: backend は `env_file: .env.prod` で受け取るが、frontend は `${GEMINI_API_KEY:-}`（**リポジトリ直下 `.env` から展開**）で受ける。`.env.prod` にしか入れていない場合、frontend 側では**空になる**。`OCR_PROVIDER=gemini` を使うなら `.env` にも同名で入れる（または frontend に `env_file` を付ける）。**`OCR_PROVIDER=none` の間は不要**（既定は `none`。Phase 6 の本番 OCR は Vertex なので、通常は `VERTEX_*` と `secrets/vertex-sa.json` だけを揃えればよい）。
+
+**sharp と alpine（musl）**: 本番の frontend イメージは `node:22-alpine`（musl）で、sharp のネイティブ実装は `@img/sharp-linuxmusl-x64` と `@img/sharp-libvips-linuxmusl-x64` を使う。**Next.js の `standalone` 出力は libvips の共有ライブラリ（`libvips-cpp.so.*`）を含めない**ため、`frontend/Dockerfile` の runner ステージでビルド段の `@img/sharp-*`（musl のみ）を pnpm のレイアウトごとコピーし、`node -e "require('sharp')"` と WebP 変換の smoke test を**ビルド時に必ず実行**する（壊れたイメージは出荷できない）。CI も `frontend-image` ジョブで alpine の runner イメージをビルドし、コンテナ内で sharp のロード・WebP 変換・リサイズを確認する（glibc の CI ではこの不具合は検出できない）。
+
+**確認コマンド**（本番サーバー）:
+
+```bash
+# 1. イメージ内で sharp（libvips）がロードできるか
+docker compose run --rm --entrypoint node frontend -e "console.log(require('sharp').versions.vips)"
+
+# 2. コンテナの環境変数名（値は出さない）
+docker compose exec frontend env | cut -d= -f1 | sort | grep -E 'AUTH_|DATABASE_URL|IMAGE_DIR|OCR_|VERTEX_'
+
+# 3. uploads が同じ実体か（backend と frontend で同じ inode のファイルが見える）
+docker compose exec frontend ls -la /app/uploads/images | head
+docker compose exec backend ls -la /app/uploads/images | head
+
+# 4. 未認証の画像APIが 401（500 なら AUTH_SECRET 未設定 or sharp のロード失敗）
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3001/api/v1/images/1
+docker compose ps frontend   # STATUS が healthy か
+```
 
 ---
 
@@ -210,6 +271,10 @@ Next.js 単一アプリへの刷新（`docs/plans/nextjs-fullstack-rebuild.md`�
 
 - [ ] nginx の `name_nozyjp` server ブロックに **`client_max_body_size 10M;` を追加**（現状は未指定＝1M）
 - [ ] `sudo nginx -t` → `sudo systemctl reload nginx`
+- [ ] **マージ前に** `.env` に **`AUTH_SECRET`**（`openssl rand -base64 32`、`SECRET_KEY` とは別値）・`DATABASE_URL`（`POSTGRES_PASSWORD` から組み立て）・`IMAGE_DIR` を設定し、`cut -d= -f1 .env | grep -E '^(AUTH_SECRET|DATABASE_URL|IMAGE_DIR)$'` と `docker compose config >/dev/null && echo OK` で確認する（未設定だと `docker compose build` の補間エラーで CD が失敗し、ロールバック＋再試行抑止30分になる）
+- [ ] `.env` / `.env.prod` に `DATABASE_URL` 用の `POSTGRES_PASSWORD`・`SECRET_KEY`・`VERTEX_*` を揃える（変数名は `.env.example`）
+- [ ] frontend イメージのビルドログに `sharp smoke ok:` が出ていることを確認（alpine/musl の libvips）
+- [ ] `docker compose ps frontend` が **healthy**・`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/api/v1/images/1` が **401**（500 なら `AUTH_SECRET` 未設定か sharp のロード失敗）
 - [ ] `/api/` の転送先を新実装へ変更
 - [ ] 画像アップロード（1MB 超）が 413 にならないことを確認
 

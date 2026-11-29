@@ -33,9 +33,30 @@ WORKDIR /app
 ENV NODE_ENV=production
 
 ENV NEXT_PUBLIC_API_BASE_URL=/api/v1
+# 本番は alpine（musl）。sharp は linuxmusl-x64 のネイティブ実装 + libvips を使う。
+ENV NEXT_TELEMETRY_DISABLED=1
 
 COPY --from=builder /app/public ./public
 COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
+
+# sharp のネイティブ部分（libvips の共有ライブラリ）は Next.js の standalone トレースに
+# 含まれない（`.node` だけがコピーされ、dlopen 時に libvips-cpp.so が見つからず 500 になる）。
+# build 段の実物を pnpm のレイアウト（.pnpm/<pkg>/node_modules/@img/... の相対リンク）ごと
+# 入れ替えて、実行時と同じ解決経路でロードできるようにする。
+# musl 以外（glibc 版など）は runner に残さない（イメージ肥大と取り違えの防止）。
+RUN --mount=from=builder,source=/app/node_modules/.pnpm,target=/build/pnpm \
+    set -eux; \
+    rm -rf node_modules/.pnpm/@img+sharp-* node_modules/.pnpm/sharp@*; \
+    cp -a /build/pnpm/@img+sharp-* /build/pnpm/sharp@* node_modules/.pnpm/; \
+    for d in node_modules/.pnpm/@img+sharp-*; do \
+      case "$d" in \
+        *linuxmusl-*) : ;; \
+        *) rm -rf "$d" ;; \
+      esac; \
+    done; \
+    node -e "require('sharp')"; \
+    node -e "require('sharp')({create:{width:8,height:8,channels:3,background:'#fff'}}).webp().toBuffer().then((b)=>{if(!b||!b.length)throw new Error('webp encode failed');console.log('sharp smoke ok:',b.length,'bytes')})"
+
 EXPOSE 3000
 CMD ["node", "server.js"]

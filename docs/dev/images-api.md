@@ -25,6 +25,11 @@ Phase 3 までと同様、FastAPI と並行稼働する Next.js 側の Route Han
 ## 保存・変換
 
 - `sharp` で 910×550 の四隅補正画像を作り、WebP（品質 85）とサムネイル（300×188 内、品質 80）を保存する。
+- 本番は alpine（musl）で、sharp のネイティブ実装は `@img/sharp-linuxmusl-x64` + `@img/sharp-libvips-linuxmusl-x64`。
+  Next.js の `standalone` 出力は libvips の共有ライブラリを含めないため、`frontend/Dockerfile` の
+  runner ステージでビルド段の `@img/sharp-*`（musl）をコピーし、`node -e "require('sharp')"` と WebP 変換の
+  smoke test をビルド時に実行する。壊れていると `Could not load the "sharp" module using the linuxmusl-x64 runtime`
+  で全ルートが 500 になる（詳細は `docs/DEPLOYMENT.md` の「frontend コンテナの環境変数とボリューム」）。
 - 保存先は `IMAGE_DIR`（既定 `./uploads/images`）。DB の `image_path` は FastAPI と同じく
   `IMAGE_DIR` 配下のパスを保存する（絶対なら絶対、相対なら相対）。
 - 四隅補正は射影変換（dst→src の homography を解き、バイリニア補間でサンプリング）。OpenCV 非依存。
