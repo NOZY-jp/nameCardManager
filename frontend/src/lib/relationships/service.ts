@@ -9,6 +9,11 @@
  *   **毎回 now() を返す**。互換のため同じくリクエスト時刻を返す。
  * - 子ノードを持つノードの削除は 400（子の判定は既存と同じくユーザーで絞らない）。
  * - 循環参照（自分自身・子孫を親にする）は 400 `Circular reference detected`。
+ *
+ * 並行性:
+ * - `PATCH` はユーザー単位のアドバイザリロックで直列化する（= PATCH 同士の競合を防ぐ）。
+ * - `POST` は新しい行を末尾に作るだけで既存ノードの親を変えないため、循環を作れない。
+ * - `DELETE` は子の存在を確認して 400 にし、中間テーブルは FK が守る。
  */
 import { and, eq, sql } from "drizzle-orm";
 import { relationships } from "@/db/schema";
@@ -39,10 +44,11 @@ export type RelationshipTreeNode = RelationshipResponse & {
 type Row = { id: number; parentId: number | null; name: string };
 
 /**
- * 再帰 CTE の深さ上限。
+ * 階層の最大段数（根を深さ 1 とする）。
  *
- * データに循環が混入してもクエリが無限に走らないようにする（異常時の保険）。
- * 通常の組織階層は数十段に収まるため 100 段で十分。
+ * **書き込み時に必ず検証**する（POST / PATCH で `Maximum nesting depth exceeded` を返す）。
+ * 再帰 CTE の停止条件（パスガード）は循環データが混入したときの保険で、
+ * 書き込みで上限を守るため通常のデータでは深さ上限に達しない。
  */
 export const MAX_DEPTH = 100;
 
@@ -166,6 +172,8 @@ export async function buildTree(
       JOIN tree t ON c.parent_id = t.id
       WHERE c.user_id = ${userId}
         AND NOT c.id = ANY(t.id_path)
+        -- 深さ上限は書き込み時（POST / PATCH）に検証済み。ここは循環データが
+        -- 混入したときの保険で、正常なデータでは到達しない。
         AND t.depth < ${MAX_DEPTH}
     )
     SELECT id, parent_id, name, name_path
@@ -209,31 +217,47 @@ export async function createRelationship(
     throw new ServiceError(422, "Name must not be empty");
   }
   const db = getDb();
-  if (input.parent_id !== null) {
-    const rows = await db
-      .select({ id: relationships.id })
-      .from(relationships)
-      .where(
-        and(
-          eq(relationships.id, input.parent_id),
-          eq(relationships.userId, userId),
-        ),
-      )
-      .limit(1);
-    if (!rows[0]) throw new ServiceError(400, "Invalid parent_id");
-  }
+  return db.transaction(async (tx) => {
+    // POST は新規行を作るだけで循環は作れないが、深さ検証を競合なく行うために
+    // PATCH と同じユーザー単位のロックを取る。
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(980411, ${userId}::int)`);
 
-  const inserted = await db
-    .insert(relationships)
-    .values({ userId, name: input.name, parentId: input.parent_id })
-    .returning({
-      id: relationships.id,
-      parentId: relationships.parentId,
-      name: relationships.name,
-    });
-  const row = inserted[0];
-  const paths = pathsFromRows(await loadRows(userId));
-  return toResponse(row, paths);
+    if (input.parent_id !== null) {
+      const rows = await tx
+        .select({ id: relationships.id })
+        .from(relationships)
+        .where(
+          and(
+            eq(relationships.id, input.parent_id),
+            eq(relationships.userId, userId),
+          ),
+        )
+        .limit(1);
+      if (!rows[0]) throw new ServiceError(400, "Invalid parent_id");
+      await assertDepthAllowed(tx, userId, {
+        newParentId: input.parent_id,
+      });
+    }
+
+    const inserted = await tx
+      .insert(relationships)
+      .values({ userId, name: input.name, parentId: input.parent_id })
+      .returning({
+        id: relationships.id,
+        parentId: relationships.parentId,
+        name: relationships.name,
+      });
+    const rows = await tx
+      .select({
+        id: relationships.id,
+        parentId: relationships.parentId,
+        name: relationships.name,
+      })
+      .from(relationships)
+      .where(eq(relationships.userId, userId))
+      .orderBy(relationships.id);
+    return toResponse(inserted[0], pathsFromRows(rows));
+  });
 }
 
 /** `GET /relationships/{id}` */
@@ -253,8 +277,8 @@ type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
 /**
  * `newParentId` が `id` の子孫か（循環参照の検出）。
  *
- * データに循環が混入していても止まるよう、**パス配列で再訪を防ぎ・深さを制限**する
- * （例: A↔B が循環していると素の UNION ALL は終わらない）。
+ * データに循環が混入していても止まるよう、**パス配列で再訪を防ぐ**。
+ * 深さでは打ち切らない（打ち切ると深い階層で循環を見逃す。パスガードで停止は保証される）。
  */
 async function isDescendant(
   tx: Tx,
@@ -273,11 +297,81 @@ async function isDescendant(
       JOIN descendants d ON c.parent_id = d.id
       WHERE c.user_id = ${userId}
         AND NOT c.id = ANY(d.path)
-        AND array_length(d.path, 1) < ${MAX_DEPTH}
     )
     SELECT id FROM descendants WHERE id = ${newParentId} LIMIT 1
   `);
   return (result as unknown as Array<{ id: number }>).length > 0;
+}
+
+/** ノードの深さ（根 = 0）。祖先をパスガード付きで遡る。 */
+async function nodeDepth(
+  tx: Tx,
+  userId: number,
+  id: number,
+): Promise<number> {
+  const result = await tx.execute(sql`
+    WITH RECURSIVE up AS (
+      SELECT r.id, r.parent_id, 0 AS depth, ARRAY[r.id] AS path
+      FROM relationships r
+      WHERE r.id = ${id} AND r.user_id = ${userId}
+      UNION ALL
+      SELECT p.id, p.parent_id, up.depth + 1, up.path || p.id
+      FROM relationships p
+      JOIN up ON p.id = up.parent_id
+      WHERE p.user_id = ${userId}
+        AND NOT p.id = ANY(up.path)
+    )
+    SELECT COALESCE(max(depth), 0)::int AS depth FROM up
+  `);
+  return Number((result as unknown as Array<{ depth: number }>)[0]?.depth ?? 0);
+}
+
+/** ノードのサブツリーの高さ（子孫の最大深さ。子なしは 0）。 */
+async function subtreeHeight(
+  tx: Tx,
+  userId: number,
+  id: number,
+): Promise<number> {
+  const result = await tx.execute(sql`
+    WITH RECURSIVE down AS (
+      SELECT r.id, 0 AS depth, ARRAY[r.id] AS path
+      FROM relationships r
+      WHERE r.id = ${id} AND r.user_id = ${userId}
+      UNION ALL
+      SELECT c.id, down.depth + 1, down.path || c.id
+      FROM relationships c
+      JOIN down ON c.parent_id = down.id
+      WHERE c.user_id = ${userId}
+        AND NOT c.id = ANY(down.path)
+    )
+    SELECT COALESCE(max(depth), 0)::int AS height FROM down
+  `);
+  return Number(
+    (result as unknown as Array<{ height: number }>)[0]?.height ?? 0,
+  );
+}
+
+/**
+ * 書き込み時の深さ検証（根を深さ 0 として最大 `MAX_DEPTH` 段まで）。
+ *
+ * 「新しい親の深さ + 1 + 自分のサブツリーの高さ」が `MAX_DEPTH - 1` を超えたら 400。
+ * `PATCH` はサブツリーごと移動するので配下の高さも含める。
+ * 既存 FastAPI には無い制限（無限に深い階層・重い full_path を作らせないための追加）。
+ */
+async function assertDepthAllowed(
+  tx: Tx,
+  userId: number,
+  args: { nodeId?: number; newParentId: number | null },
+): Promise<void> {
+  const parentDepth =
+    args.newParentId === null
+      ? -1
+      : await nodeDepth(tx, userId, args.newParentId);
+  const height =
+    args.nodeId === undefined ? 0 : await subtreeHeight(tx, userId, args.nodeId);
+  if (parentDepth + 1 + height > MAX_DEPTH - 1) {
+    throw new ServiceError(400, "Maximum nesting depth exceeded");
+  }
 }
 
 /**
@@ -334,6 +428,8 @@ export async function updateRelationship(
           .limit(1);
         if (!parents[0]) throw new ServiceError(400, "Invalid parent_id");
       }
+      // 深さ検証（親の深さ + 自分のサブツリーの高さ）。上限超過は 400。
+      await assertDepthAllowed(tx, userId, { nodeId: id, newParentId });
       values.parentId = newParentId;
     }
     if ("name" in patch && patch.name !== undefined) {

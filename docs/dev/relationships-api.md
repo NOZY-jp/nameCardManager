@@ -66,6 +66,16 @@ SELECT id, parent_id, name, name_path FROM tree ORDER BY id_path
 - `full_path` は `name_path` を `/` で連結して作る（祖先を N+1 で辿らない）。
 - 循環参照の検出（`PATCH`）も再帰 CTE（`descendants`）で行う。
 
+## 深さの上限（書き込み時検証）
+
+- 最大 **100 段**（根を深さ 1 とする）。超える書き込みは 400 `{"detail":"Maximum nesting depth exceeded"}`。
+  - `POST`: 「親の深さ + 1」が上限を超えると 400。
+  - `PATCH`: 「新しい親の深さ + 1 + **自分のサブツリーの高さ**」で判定（サブツリーごと移動するため）。
+- **既存 FastAPI には無い制限**（追加した差分）。深さは再帰 CTE で実測する（`nodeDepth` / `subtreeHeight`）。
+- 循環判定（`isDescendant`）は**深さで打ち切らない**。打ち切ると深い階層で循環を見逃す（QA が 102 ノードで再現）。
+  停止はパス配列（`NOT id = ANY(path)`）で保証する。
+- `tree` の CTE の深さ条件は、循環データが混入したときの**保険**（書き込みで上限を守るため通常は到達しない）。
+
 ## 並行更新（循環の防止）
 
 `PATCH` は **1 トランザクション**で「アドバイザリロック → 子孫判定 → 更新」を行う。

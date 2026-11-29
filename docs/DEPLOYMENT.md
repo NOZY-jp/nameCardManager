@@ -285,6 +285,16 @@ Next.js 単一アプリへの刷新（`docs/plans/nextjs-fullstack-rebuild.md`�
 - [ ] `docker compose ps` で **frontend が `(healthy)`** であることを確認する（`deploy.sh` はコンテナの Docker healthcheck を見ていないため、切替前にここで確認する。`docker inspect --format '{{.State.Health.Status}}' $(docker compose ps -q frontend)`）
 - [ ] `/api/` の転送先を新実装へ変更
 - [ ] 画像アップロード（1MB 超）が 413 にならないことを確認
+- [ ] **`db` イメージを再ビルドした場合**（`docker compose build db` は**短時間の DB 停止**を伴う）は、起動後に pg_bigm が生きていることを確認する（今回は `docker/postgres` を `with_llvm=no` でビルドするよう変えたため）:
+  ```bash
+  # 拡張のバージョン（既存は 1.2）
+  docker compose exec db psql -U namecard_user -d namecard -c "SELECT extversion FROM pg_extension WHERE extname='pg_bigm'"
+  # `=%` 演算子（類似度）が使える
+  docker compose exec db psql -U namecard_user -d namecard -c "SELECT 'Tanaka' =% 'ana' AS works"
+  # GIN 索引（gin_bigm_ops）が残っている
+  docker compose exec db psql -U namecard_user -d namecard -c "SELECT count(*) FROM pg_indexes WHERE tablename='name_cards' AND indexdef LIKE '%gin_bigm_ops%'"
+  ```
+  > `LIKE '%q%'` の検索は `pg_trgm` の索引で行う（Phase 3）。pg_bigm の GIN は既存スキーマ一致のために残しているもので、検索には使わない。
 
 この間も `main` へのマージで `deploy.sh` が動く。`deploy/` の `webhook.py`・`install.sh`・systemd unit はデプロイ時に自動同期される（差分があるときだけ再起動）。`deploy.sh` 自身は実行中の書き換えを避けるため自動更新せず、差分は `deploy.log` の警告にだけ出る。`deploy.sh` を変えたときは `~/nameCardManager/deploy/install.sh` を1回手で実行する。
 

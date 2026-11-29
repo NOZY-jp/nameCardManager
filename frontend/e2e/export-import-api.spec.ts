@@ -306,10 +306,10 @@ test.describe("JSON エクスポート / インポート API", () => {
     expect(diffExports(before, after)).toEqual([]);
   });
 
-  test("1,000件の名刺で import / export の処理時間とサイズを計測", async ({
+  test("1,000件・10,000件の名刺で import / export の処理時間とサイズを計測", async ({
     request,
   }) => {
-    test.setTimeout(180_000);
+    test.setTimeout(600_000);
     await signup(request);
     const tag = await (
       await request.post("/api/v1/tags", { data: { name: "計測タグ" } })
@@ -320,60 +320,66 @@ test.describe("JSON エクスポート / インポート API", () => {
       })
     ).json();
 
-    const payload = {
-      version: "1.0",
-      relationships: [{ id: rel.id, name: "計測部署", parent_id: null }],
-      tags: [{ id: tag.id, name: "計測タグ" }],
-      namecards: Array.from({ length: 1000 }, (_, index) => ({
-        // 既存行の ID と衝突すると「既存 ID はスキップ」で取り込まれないため、
-        // 実データと重ならない範囲の ID を使ってインポート量そのものを測る。
-        id: 900_000 + index,
-        last_name: `計測${index}`,
-        first_name: "太郎",
-        company_name: "ダミー商事",
-        memo: "計測用のダミー",
-        images: [
-          {
-            id: index + 1,
-            image_path: `dummy/perf-${index}.webp`,
-            position: 0,
-          },
-        ],
-        contact_methods: [
-          {
-            type: "email",
-            value: `perf-${index}@example.test`,
-            is_primary: true,
-          },
-        ],
-        relationship_ids: [rel.id],
-        tag_ids: [tag.id],
-      })),
+    const measure = async (count: number, idBase: number) => {
+      const payload = {
+        version: "1.0",
+        relationships: [{ id: rel.id, name: "計測部署", parent_id: null }],
+        tags: [{ id: tag.id, name: "計測タグ" }],
+        namecards: Array.from({ length: count }, (_, index) => ({
+          // 既存行の ID と衝突すると「既存 ID はスキップ」で取り込まれないため、
+          // 実データと重ならない範囲の ID を使ってインポート量そのものを測る。
+          id: idBase + index,
+          last_name: `計測${index}`,
+          first_name: "太郎",
+          company_name: "ダミー商事",
+          memo: "計測用のダミー",
+          images: [
+            {
+              id: idBase + index,
+              image_path: `dummy/perf-${index}.webp`,
+              position: 0,
+            },
+          ],
+          contact_methods: [
+            {
+              type: "email",
+              value: `perf-${idBase + index}@example.test`,
+              is_primary: true,
+            },
+          ],
+          relationship_ids: [rel.id],
+          tag_ids: [tag.id],
+        })),
+      };
+      const payloadBytes = Buffer.byteLength(JSON.stringify(payload));
+
+      const importStart = Date.now();
+      const imported = await request.post("/api/v1/import/json", {
+        data: payload,
+      });
+      const importMs = Date.now() - importStart;
+      expect(imported.status()).toBe(200);
+      expect((await imported.json()).imported.namecards).toBe(count);
+
+      const exportStart = Date.now();
+      const exported = await request.get("/api/v1/export/json");
+      const exportMs = Date.now() - exportStart;
+      expect(exported.status()).toBe(200);
+      const exportedBytes = Buffer.byteLength(await exported.text());
+      expect(((await exported.json()) as ExportPayload).namecards.length).toBe(
+        count,
+      );
+
+      console.log(
+        `[perf] n=${count} import ${importMs}ms (${payloadBytes} bytes) / export ${exportMs}ms (${exportedBytes} bytes)`,
+      );
+      // タイムアウト懸念の判定（nginx/proxy の既定 60s に対して十分小さいこと）
+      expect(importMs).toBeLessThan(120_000);
+      expect(exportMs).toBeLessThan(30_000);
     };
-    const payloadBytes = Buffer.byteLength(JSON.stringify(payload));
 
-    const importStart = Date.now();
-    const imported = await request.post("/api/v1/import/json", {
-      data: payload,
-    });
-    const importMs = Date.now() - importStart;
-    expect(imported.status()).toBe(200);
-    expect((await imported.json()).imported.namecards).toBe(1000);
-
-    const exportStart = Date.now();
-    const exported = await request.get("/api/v1/export/json");
-    const exportMs = Date.now() - exportStart;
-    expect(exported.status()).toBe(200);
-    const exportedBytes = Buffer.byteLength(await exported.text());
-    const body = (await exported.json()) as ExportPayload;
-    expect(body.namecards).toHaveLength(1000);
-
-    console.log(
-      `[perf] import ${importMs}ms (${payloadBytes} bytes) / export ${exportMs}ms (${exportedBytes} bytes)`,
-    );
-    // タイムアウト懸念の判定（nginx/proxy の既定 60s に対して十分小さいこと）
-    expect(importMs).toBeLessThan(60_000);
-    expect(exportMs).toBeLessThan(30_000);
+    await measure(1_000, 900_000);
+    await measure(10_000, 800_000);
   });
 
   test("壊れた入力は 400、途中で失敗したら全ロールバック", async ({

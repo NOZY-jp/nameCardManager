@@ -263,6 +263,89 @@ test.describe("所属 API", () => {
     ).toBe(204);
   });
 
+  test("深さは100段まで（101段目は 400・最深への付け替えは循環で 400）", async ({
+    request,
+  }) => {
+    test.setTimeout(180_000);
+    await signup(request);
+    // 根を深さ 0 として 100 段（100 ノード）まで作れる
+    const nodes: Node[] = [];
+    let parentId: number | null = null;
+    for (let depth = 0; depth < 100; depth += 1) {
+      const node = await createNode(request, `深${depth}`, parentId);
+      nodes.push(node);
+      parentId = node.id;
+    }
+    expect(nodes[99].full_path.split("/")).toHaveLength(100);
+
+    // 101 段目は書き込み時に拒否される
+    const tooDeep = await request.post("/api/v1/relationships", {
+      data: { name: "深100", parent_id: nodes[99].id },
+    });
+    expect(tooDeep.status()).toBe(400);
+    expect(await tooDeep.json()).toEqual({
+      detail: "Maximum nesting depth exceeded",
+    });
+
+    // 再現手順（深い階層の根を最深ノードの下へ）: 循環として拒否される
+    const cyclic = await request.patch(`/api/v1/relationships/${nodes[0].id}`, {
+      data: { parent_id: nodes[99].id },
+    });
+    expect(cyclic.status()).toBe(400);
+    expect(await cyclic.json()).toEqual({
+      detail: "Circular reference detected",
+    });
+
+    // 循環していないので tree に 100 段すべて出る
+    type TreeNode = Node & { children: TreeNode[] };
+    const tree = (await (
+      await request.get("/api/v1/relationships/tree")
+    ).json()) as TreeNode[];
+    let node: TreeNode | undefined = tree.find((entry) => entry.name === "深0");
+    let depthCount = 0;
+    while (node) {
+      depthCount += 1;
+      node = node.children[0];
+    }
+    expect(depthCount).toBe(100);
+  });
+
+  test("サブツリーの移動で深さが上限を超える場合は 400（循環ではない）", async ({
+    request,
+  }) => {
+    test.setTimeout(180_000);
+    await signup(request);
+    const buildChain = async (prefix: string, count: number) => {
+      const chain: Node[] = [];
+      let parentId: number | null = null;
+      for (let depth = 0; depth < count; depth += 1) {
+        const node = await createNode(request, `${prefix}${depth}`, parentId);
+        chain.push(node);
+        parentId = node.id;
+      }
+      return chain;
+    };
+    // 60 段の鎖を2本（各鎖の高さは 59）
+    const chainA = await buildChain("A", 60);
+    const chainB = await buildChain("B", 60);
+
+    // B の根（高さ 59）を A の最深（深さ 59）へ付けると 59+1+59 = 119 段 → 400
+    const moved = await request.patch(`/api/v1/relationships/${chainB[0].id}`, {
+      data: { parent_id: chainA[59].id },
+    });
+    expect(moved.status()).toBe(400);
+    expect(await moved.json()).toEqual({
+      detail: "Maximum nesting depth exceeded",
+    });
+
+    // 浅い位置（A の根の下）への移動は成功する
+    const ok = await request.patch(`/api/v1/relationships/${chainB[0].id}`, {
+      data: { parent_id: chainA[0].id },
+    });
+    expect(ok.status()).toBe(200);
+    expect((await ok.json()).full_path.split("/")).toHaveLength(2);
+  });
+
   test("他ユーザーのノードは 404", async ({ request }) => {
     await signup(request, "e2e-rel-a");
     const owned = await createNode(request, "ダミーA専用");
