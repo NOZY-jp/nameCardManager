@@ -308,6 +308,11 @@ docker compose ps
 
 起動後の構成は `frontend`（`127.0.0.1:3001`→3000）、`backend`（`127.0.0.1:8000`）、`ocr`（`127.0.0.1:8100`）、`db`（`127.0.0.1:5432`）の4コンテナ。
 
+> **`db` イメージ（`docker/postgres`）**: pg_bigm をソースからビルドする。LLVM の bitcode（`.bc`）は
+> `make USE_PGXS=1 with_llvm=no` で作らない。公式 `postgres:16-alpine` の `LLVM_BINPATH` は特定バージョン
+> （例 `/usr/lib/llvm19/bin`）で固定されており、alpine 側の clang/llvm の版が変わると bitcode のビルドが
+> `Error 127` で落ちるため（2026-11-29 に CI で発生）。pg_bigm は bitcode 不要（`.so` だけで動く）。
+
 ## 自動デプロイ（CD）
 
 `main` に push すると、**GitHub webhook → Cloudflare Tunnel → サーバー上の受信サービス**の順に伝わり、自動で本番へ反映される。GitHub の経路から SSH を開けず、sudo も不要。
