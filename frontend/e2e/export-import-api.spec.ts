@@ -310,7 +310,6 @@ test.describe("JSON エクスポート / インポート API", () => {
     request,
   }) => {
     test.setTimeout(600_000);
-    await signup(request);
     const tag = await (
       await request.post("/api/v1/tags", { data: { name: "計測タグ" } })
     ).json();
@@ -321,6 +320,8 @@ test.describe("JSON エクスポート / インポート API", () => {
     ).json();
 
     const measure = async (count: number, idBase: number) => {
+      // 計測ごとに別ユーザーにして、export がちょうど count 件になるようにする
+      await signup(request, `e2e-perf-${count}`);
       const payload = {
         version: "1.0",
         relationships: [{ id: rel.id, name: "計測部署", parent_id: null }],

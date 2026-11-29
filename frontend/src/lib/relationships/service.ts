@@ -304,11 +304,7 @@ async function isDescendant(
 }
 
 /** ノードの深さ（根 = 0）。祖先をパスガード付きで遡る。 */
-async function nodeDepth(
-  tx: Tx,
-  userId: number,
-  id: number,
-): Promise<number> {
+async function nodeDepth(tx: Tx, userId: number, id: number): Promise<number> {
   const result = await tx.execute(sql`
     WITH RECURSIVE up AS (
       SELECT r.id, r.parent_id, 0 AS depth, ARRAY[r.id] AS path
@@ -368,7 +364,9 @@ async function assertDepthAllowed(
       ? -1
       : await nodeDepth(tx, userId, args.newParentId);
   const height =
-    args.nodeId === undefined ? 0 : await subtreeHeight(tx, userId, args.nodeId);
+    args.nodeId === undefined
+      ? 0
+      : await subtreeHeight(tx, userId, args.nodeId);
   if (parentDepth + 1 + height > MAX_DEPTH - 1) {
     throw new ServiceError(400, "Maximum nesting depth exceeded");
   }
