@@ -142,6 +142,25 @@ Phase 4（画像と OCR）のマージ直後、本番の frontend コンテナ�
 | `./secrets/vertex-sa.json:/app/secrets/vertex-sa.json:ro` | backend と同じマウント | `OCR_PROVIDER=vertex` のとき Next.js のサーバー側から Vertex を呼ぶ |
 | `OCR_PROVIDER` / `VERTEX_*` / `GEMINI_API_KEY` | `${VAR}` 参照 | OCR の切替（既定 `none`） |
 
+### マージ前の `.env` 投入（PR #16 を main に入れる前に必須）
+
+`docker-compose.yml` の frontend は `${AUTH_SECRET:?}` を含むため、**`.env` に値が無いと `docker compose build` の時点で補間エラーになる**。main にマージされると `deploy.sh` が動くので、**この順で先に `.env` を整えてからマージする**。未設定のままマージすると **CD が失敗し、ロールバック＋再試行抑止（30分）** が発生する。
+
+1. `~/nameCardManager/.env` に次の3つを設定する（`.env` は Git 管理外・600）。
+   - `AUTH_SECRET` — `openssl rand -base64 32` で生成（`SECRET_KEY` とは別値）
+   - `DATABASE_URL` — `.env` の `POSTGRES_PASSWORD` から組み立てる（`docker compose` が `postgresql://namecard_user:<POSTGRES_PASSWORD>@db:5432/namecard` を渡すので、compose 経由なら追加設定は不要。別ホストの DB を使う場合だけ明示する）
+   - `IMAGE_DIR=/app/uploads/images`（既定値と同じ。変更しないなら未設定でもよい）
+2. キーが**在る**ことだけを確認する（**値は表示しない**）:
+
+   ```bash
+   cut -d= -f1 .env | grep -E '^(AUTH_SECRET|DATABASE_URL|IMAGE_DIR)$'
+   docker compose config >/dev/null && echo OK
+   ```
+
+3. `docker compose config` が通ってから PR をマージする。
+
+**`GEMINI_API_KEY` の供給元**: backend は `env_file: .env.prod` で受け取るが、frontend は `${GEMINI_API_KEY:-}`（**リポジトリ直下 `.env` から展開**）で受ける。`.env.prod` にしか入れていない場合、frontend 側では**空になる**。`OCR_PROVIDER=gemini` を使うなら `.env` にも同名で入れる（または frontend に `env_file` を付ける）。**`OCR_PROVIDER=none` の間は不要**（既定は `none`。Phase 6 の本番 OCR は Vertex なので、通常は `VERTEX_*` と `secrets/vertex-sa.json` だけを揃えればよい）。
+
 **sharp と alpine（musl）**: 本番の frontend イメージは `node:22-alpine`（musl）で、sharp のネイティブ実装は `@img/sharp-linuxmusl-x64` と `@img/sharp-libvips-linuxmusl-x64` を使う。**Next.js の `standalone` 出力は libvips の共有ライブラリ（`libvips-cpp.so.*`）を含めない**ため、`frontend/Dockerfile` の runner ステージでビルド段の `@img/sharp-*`（musl のみ）を pnpm のレイアウトごとコピーし、`node -e "require('sharp')"` と WebP 変換の smoke test を**ビルド時に必ず実行**する（壊れたイメージは出荷できない）。CI も `frontend-image` ジョブで alpine の runner イメージをビルドし、コンテナ内で sharp のロード・WebP 変換・リサイズを確認する（glibc の CI ではこの不具合は検出できない）。
 
 **確認コマンド**（本番サーバー）:
@@ -252,7 +271,7 @@ Next.js 単一アプリへの刷新（`docs/plans/nextjs-fullstack-rebuild.md`�
 
 - [ ] nginx の `name_nozyjp` server ブロックに **`client_max_body_size 10M;` を追加**（現状は未指定＝1M）
 - [ ] `sudo nginx -t` → `sudo systemctl reload nginx`
-- [ ] `.env` に **`AUTH_SECRET`**（`openssl rand -base64 32`、`SECRET_KEY` とは別値）を追加する（未設定なら `docker compose` が起動を拒否する）
+- [ ] **マージ前に** `.env` に **`AUTH_SECRET`**（`openssl rand -base64 32`、`SECRET_KEY` とは別値）・`DATABASE_URL`（`POSTGRES_PASSWORD` から組み立て）・`IMAGE_DIR` を設定し、`cut -d= -f1 .env | grep -E '^(AUTH_SECRET|DATABASE_URL|IMAGE_DIR)$'` と `docker compose config >/dev/null && echo OK` で確認する（未設定だと `docker compose build` の補間エラーで CD が失敗し、ロールバック＋再試行抑止30分になる）
 - [ ] `.env` / `.env.prod` に `DATABASE_URL` 用の `POSTGRES_PASSWORD`・`SECRET_KEY`・`VERTEX_*` を揃える（変数名は `.env.example`）
 - [ ] frontend イメージのビルドログに `sharp smoke ok:` が出ていることを確認（alpine/musl の libvips）
 - [ ] `docker compose ps frontend` が **healthy**・`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/api/v1/images/1` が **401**（500 なら `AUTH_SECRET` 未設定か sharp のロード失敗）
