@@ -150,3 +150,33 @@ jobs:
               })
               .catch((e) => { console.error(e); process.exit(1); });
           '
+
+      # Next.js の standalone は process.env.HOSTNAME に bind する。Docker は実行時に
+      # HOSTNAME をコンテナ ID で注入するため、イメージ側で 0.0.0.0 を指定していないと
+      # eth0 にだけ bind し、コンテナ内の 127.0.0.1:3000 が ECONNREFUSED になる
+      # （本番で frontend が unhealthy になった原因）。起動して healthcheck 相当の
+      # fetch が通る（401）ことまで確認する。
+      - name: Verify container health on musl (bind address + healthcheck)
+        run: |
+          set -eux
+          docker run -d --name fe \
+            -e AUTH_SECRET=ci-dummy-secret \
+            -e NEXT_PUBLIC_API_BASE_URL=/api/v1 \
+            --health-cmd='node -e "fetch(\"http://127.0.0.1:3000/api/v1/images/1\").then((r)=>{process.exit(r.status===401?0:1)}).catch(()=>{process.exit(1)})"' \
+            --health-interval=2s \
+            --health-timeout=3s \
+            --health-retries=15 \
+            namecard-frontend:ci
+          for i in $(seq 1 30); do
+            status=$(docker inspect --format '{{.State.Health.Status}}' fe)
+            echo "health=$status"
+            [ "$status" = "healthy" ] && break
+            sleep 2
+          done
+          echo "--- HOSTNAME in container ---"
+          docker exec fe printenv HOSTNAME
+          echo "--- listening sockets ---"
+          docker exec fe cat /proc/net/tcp | awk 'NR>1 {print $2}' | head -5 || true
+          docker logs fe 2>&1 | tail -5 || true
+          docker inspect --format '{{.State.Health.Status}}' fe | grep -qx healthy
+          docker rm -f fe

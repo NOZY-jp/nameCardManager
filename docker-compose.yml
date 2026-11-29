@@ -11,6 +11,10 @@ services:
     environment:
       - NODE_ENV=production
       - NEXT_PUBLIC_API_BASE_URL=/api/v1
+      # Next.js の standalone は HOSTNAME に bind する。Docker が実行時に HOSTNAME を
+      # コンテナ ID（=コンテナ IP）で注入するため、0.0.0.0 を明示して eth0 だけへの
+      # bind を避ける（Dockerfile の ENV も同値。こちらが優先される）。
+      - HOSTNAME=0.0.0.0
       - DATABASE_URL=postgresql://namecard_user:${POSTGRES_PASSWORD}@db:5432/namecard
       # Auth.js の署名鍵。未設定だと全ルートが MissingSecret で 500 になるため、未設定なら起動させない。
       - AUTH_SECRET=${AUTH_SECRET:?AUTH_SECRET を .env に設定してください（openssl rand -base64 32）}
