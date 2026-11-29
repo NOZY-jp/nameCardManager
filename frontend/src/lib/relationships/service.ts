@@ -38,6 +38,14 @@ export type RelationshipTreeNode = RelationshipResponse & {
 
 type Row = { id: number; parentId: number | null; name: string };
 
+/**
+ * 再帰 CTE の深さ上限。
+ *
+ * データに循環が混入してもクエリが無限に走らないようにする（異常時の保険）。
+ * 通常の組織階層は数十段に収まるため 100 段で十分。
+ */
+export const MAX_DEPTH = 100;
+
 async function loadRows(userId: number): Promise<Row[]> {
   const db = getDb();
   return db
@@ -157,6 +165,8 @@ export async function buildTree(
       FROM relationships c
       JOIN tree t ON c.parent_id = t.id
       WHERE c.user_id = ${userId}
+        AND NOT c.id = ANY(t.id_path)
+        AND t.depth < ${MAX_DEPTH}
     )
     SELECT id, parent_id, name, name_path
     FROM tree
@@ -236,66 +246,119 @@ export async function getRelationship(
   return toResponse(row, paths);
 }
 
-/** `newParentId` が `id` の子孫か（循環参照の検出・再帰 CTE）。 */
-async function isDescendant(id: number, newParentId: number): Promise<boolean> {
-  const db = getDb();
-  const result = await db.execute(sql`
+/** drizzle のトランザクションハンドラ型。 */
+type Db = ReturnType<typeof getDb>;
+type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+
+/**
+ * `newParentId` が `id` の子孫か（循環参照の検出）。
+ *
+ * データに循環が混入していても止まるよう、**パス配列で再訪を防ぎ・深さを制限**する
+ * （例: A↔B が循環していると素の UNION ALL は終わらない）。
+ */
+async function isDescendant(
+  tx: Tx,
+  userId: number,
+  id: number,
+  newParentId: number,
+): Promise<boolean> {
+  const result = await tx.execute(sql`
     WITH RECURSIVE descendants AS (
-      SELECT r.id FROM relationships r WHERE r.parent_id = ${id}
+      SELECT r.id, ARRAY[r.id] AS path
+      FROM relationships r
+      WHERE r.parent_id = ${id} AND r.user_id = ${userId}
       UNION ALL
-      SELECT c.id FROM relationships c JOIN descendants d ON c.parent_id = d.id
+      SELECT c.id, d.path || c.id
+      FROM relationships c
+      JOIN descendants d ON c.parent_id = d.id
+      WHERE c.user_id = ${userId}
+        AND NOT c.id = ANY(d.path)
+        AND array_length(d.path, 1) < ${MAX_DEPTH}
     )
     SELECT id FROM descendants WHERE id = ${newParentId} LIMIT 1
   `);
   return (result as unknown as Array<{ id: number }>).length > 0;
 }
 
-/** `PATCH /relationships/{id}`（未指定のフィールドは変更しない）。 */
+/**
+ * `PATCH /relationships/{id}`（未指定のフィールドは変更しない）。
+ *
+ * チェック（子孫判定・親の所有）と UPDATE を**同一トランザクション**で行い、
+ * 先頭でユーザー単位のアドバイザリロックを取って**所属の更新を直列化**する。
+ * これがないと「A.parent=B」と「B.parent=A」の同時 PATCH が両方とも
+ * 「相手は子孫でない」と判定して循環を作れる（実測で再現した）。
+ * ロックは `pg_advisory_xact_lock` なのでトランザクション終了で自動解放される（DDL 不要）。
+ */
 export async function updateRelationship(
   userId: number,
   id: number,
   patch: { name?: string; parent_id?: number | null },
 ): Promise<RelationshipResponse> {
-  const row = await assertOwned(userId, id);
   const db = getDb();
-  const values: { name?: string; parentId?: number | null } = {};
+  return db.transaction(async (tx) => {
+    // 第1キーは固定の名前空間、第2キーがユーザー（同時実行をユーザー単位で直列化）
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(980411, ${userId}::int)`);
 
-  if ("parent_id" in patch) {
-    const newParentId = patch.parent_id ?? null;
-    if (newParentId !== null) {
-      if (newParentId === id) {
-        throw new ServiceError(400, "Circular reference detected");
+    const owned = await tx
+      .select({
+        id: relationships.id,
+        parentId: relationships.parentId,
+        name: relationships.name,
+      })
+      .from(relationships)
+      .where(and(eq(relationships.id, id), eq(relationships.userId, userId)))
+      .limit(1);
+    const row = owned[0];
+    if (!row) throw new ServiceError(404, "Relationship not found");
+
+    const values: { name?: string; parentId?: number | null } = {};
+
+    if ("parent_id" in patch) {
+      const newParentId = patch.parent_id ?? null;
+      if (newParentId !== null) {
+        if (newParentId === id) {
+          throw new ServiceError(400, "Circular reference detected");
+        }
+        if (await isDescendant(tx, userId, id, newParentId)) {
+          throw new ServiceError(400, "Circular reference detected");
+        }
+        const parents = await tx
+          .select({ id: relationships.id })
+          .from(relationships)
+          .where(
+            and(
+              eq(relationships.id, newParentId),
+              eq(relationships.userId, userId),
+            ),
+          )
+          .limit(1);
+        if (!parents[0]) throw new ServiceError(400, "Invalid parent_id");
       }
-      if (await isDescendant(id, newParentId)) {
-        throw new ServiceError(400, "Circular reference detected");
-      }
-      const parents = await db
-        .select({ id: relationships.id })
-        .from(relationships)
-        .where(
-          and(
-            eq(relationships.id, newParentId),
-            eq(relationships.userId, userId),
-          ),
-        )
-        .limit(1);
-      if (!parents[0]) throw new ServiceError(400, "Invalid parent_id");
+      values.parentId = newParentId;
     }
-    values.parentId = newParentId;
-  }
-  if ("name" in patch && patch.name !== undefined) {
-    values.name = patch.name;
-  }
+    if ("name" in patch && patch.name !== undefined) {
+      values.name = patch.name;
+    }
 
-  if (Object.keys(values).length > 0) {
-    await db
-      .update(relationships)
-      .set(values)
-      .where(and(eq(relationships.id, id), eq(relationships.userId, userId)));
-  }
+    if (Object.keys(values).length > 0) {
+      await tx
+        .update(relationships)
+        .set(values)
+        .where(and(eq(relationships.id, id), eq(relationships.userId, userId)));
+    }
 
-  const paths = pathsFromRows(await loadRows(userId));
-  return toResponse({ ...row, ...values }, paths);
+    const rows = await tx
+      .select({
+        id: relationships.id,
+        parentId: relationships.parentId,
+        name: relationships.name,
+      })
+      .from(relationships)
+      .where(eq(relationships.userId, userId))
+      .orderBy(relationships.id);
+    const paths = pathsFromRows(rows);
+    return toResponse({ ...row, ...values }, paths);
+  });
 }
 
 /** `DELETE /relationships/{id}`（204）。子があれば 400（既存と同じ判定）。 */

@@ -22,7 +22,12 @@ type ExportPayload = {
   version: string;
   relationships: Array<{ id: number; full_path: string }>;
   tags: Array<{ id: number; name: string }>;
-  namecards: Array<{ id: number; memo: string | null }>;
+  namecards: Array<{
+    id: number;
+    memo: string | null;
+    relationship_ids: number[];
+    tag_ids: number[];
+  }>;
 };
 
 function uniqueEmail(prefix: string): string {
@@ -241,6 +246,132 @@ test.describe("JSON エクスポート / インポート API", () => {
       namecards: 0,
     });
     expect(counts.skipped.tags).toBe(1);
+  });
+
+  test("同名・同一 full_path の所属でも、件数と関連の対応が保存される", async ({
+    request,
+  }) => {
+    await signup(request);
+    // 同名のルートを2つ作ると full_path が同じ行が2件できる（ID だけが違う）
+    const rel1 = await (
+      await request.post("/api/v1/relationships", {
+        data: { name: "同名部署" },
+      })
+    ).json();
+    const rel2 = await (
+      await request.post("/api/v1/relationships", {
+        data: { name: "同名部署" },
+      })
+    ).json();
+    expect(rel1.id).not.toBe(rel2.id);
+    expect(rel1.full_path).toBe(rel2.full_path);
+
+    // 同姓同名の名刺を2枚作り、それぞれ別の所属に紐づける
+    for (const relId of [rel1.id, rel2.id]) {
+      const created = await request.post("/api/v1/namecards", {
+        data: {
+          last_name: "同名",
+          first_name: "太郎",
+          relationship_ids: [relId],
+        },
+      });
+      expect(created.status()).toBe(201);
+      expect((await created.json()).relationships[0].id).toBe(relId);
+    }
+
+    const before = await exportJson(request);
+    expect(before.relationships).toHaveLength(2);
+    expect(before.namecards).toHaveLength(2);
+    const beforeLinks = before.namecards.map(
+      (card) => card.relationship_ids[0],
+    );
+    expect(new Set(beforeLinks).size).toBe(2);
+
+    await wipe(request, before);
+    const imported = await request.post("/api/v1/import/json", {
+      data: before,
+    });
+    expect(imported.status()).toBe(200);
+
+    const after = await exportJson(request);
+    // 件数（2件）と full_path の重複が保たれる
+    expect(after.relationships).toHaveLength(2);
+    expect(new Set(after.relationships.map((rel) => rel.full_path)).size).toBe(
+      1,
+    );
+    // 関連は「別々の所属に 1:1」のまま（ID ではなく対応が保存されている）
+    const afterLinks = after.namecards.map((card) => card.relationship_ids[0]);
+    expect(afterLinks).toHaveLength(2);
+    expect(new Set(afterLinks).size).toBe(2);
+    expect(diffExports(before, after)).toEqual([]);
+  });
+
+  test("1,000件の名刺で import / export の処理時間とサイズを計測", async ({
+    request,
+  }) => {
+    test.setTimeout(180_000);
+    await signup(request);
+    const tag = await (
+      await request.post("/api/v1/tags", { data: { name: "計測タグ" } })
+    ).json();
+    const rel = await (
+      await request.post("/api/v1/relationships", {
+        data: { name: "計測部署" },
+      })
+    ).json();
+
+    const payload = {
+      version: "1.0",
+      relationships: [{ id: rel.id, name: "計測部署", parent_id: null }],
+      tags: [{ id: tag.id, name: "計測タグ" }],
+      namecards: Array.from({ length: 1000 }, (_, index) => ({
+        id: index + 1,
+        last_name: `計測${index}`,
+        first_name: "太郎",
+        company_name: "ダミー商事",
+        memo: "計測用のダミー",
+        images: [
+          {
+            id: index + 1,
+            image_path: `dummy/perf-${index}.webp`,
+            position: 0,
+          },
+        ],
+        contact_methods: [
+          {
+            type: "email",
+            value: `perf-${index}@example.test`,
+            is_primary: true,
+          },
+        ],
+        relationship_ids: [rel.id],
+        tag_ids: [tag.id],
+      })),
+    };
+    const payloadBytes = Buffer.byteLength(JSON.stringify(payload));
+
+    const importStart = Date.now();
+    const imported = await request.post("/api/v1/import/json", {
+      data: payload,
+    });
+    const importMs = Date.now() - importStart;
+    expect(imported.status()).toBe(200);
+    expect((await imported.json()).imported.namecards).toBe(1000);
+
+    const exportStart = Date.now();
+    const exported = await request.get("/api/v1/export/json");
+    const exportMs = Date.now() - exportStart;
+    expect(exported.status()).toBe(200);
+    const exportedBytes = Buffer.byteLength(await exported.text());
+    const body = (await exported.json()) as ExportPayload;
+    expect(body.namecards).toHaveLength(1000);
+
+    console.log(
+      `[perf] import ${importMs}ms (${payloadBytes} bytes) / export ${exportMs}ms (${exportedBytes} bytes)`,
+    );
+    // タイムアウト懸念の判定（nginx/proxy の既定 60s に対して十分小さいこと）
+    expect(importMs).toBeLessThan(60_000);
+    expect(exportMs).toBeLessThan(30_000);
   });
 
   test("壊れた入力は 400、途中で失敗したら全ロールバック", async ({

@@ -180,6 +180,89 @@ test.describe("所属 API", () => {
     expect((await toRoot.json()).parent_id).toBeNull();
   });
 
+  test("並行 PATCH でも循環を作れない（A↔B の同時付け替え）", async ({
+    request,
+  }) => {
+    await signup(request);
+    const a = await createNode(request, "並行A");
+    const b = await createNode(request, "並行B");
+
+    // 同時に「A.parent=B」「B.parent=A」を投げる。直列化していないと両方成功して循環する。
+    const [r1, r2] = await Promise.all([
+      request.patch(`/api/v1/relationships/${a.id}`, {
+        data: { parent_id: b.id },
+      }),
+      request.patch(`/api/v1/relationships/${b.id}`, {
+        data: { parent_id: a.id },
+      }),
+    ]);
+    const statuses = [r1.status(), r2.status()].sort();
+    // 片方だけが成功し、もう片方は循環として拒否される
+    expect(statuses).toEqual([200, 400]);
+    const rejected = r1.status() === 400 ? r1 : r2;
+    expect(await rejected.json()).toEqual({
+      detail: "Circular reference detected",
+    });
+
+    // 循環していれば tree から両方消える（ルートから辿れない）
+    const treeResponse = await request.get("/api/v1/relationships/tree");
+    type TreeNode = { name: string; children: TreeNode[] };
+    const collect = (nodes: TreeNode[]): string[] =>
+      nodes.flatMap((node) => [node.name, ...collect(node.children)]);
+    const names = collect((await treeResponse.json()) as TreeNode[]).sort();
+    expect(names).toEqual(["並行A", "並行B"].sort());
+
+    // 循環が無いので、後続の付け替えも成功する（循環があると応答が返らない）
+    const c = await createNode(request, "並行C");
+    const reparent = await request.patch(`/api/v1/relationships/${a.id}`, {
+      data: { parent_id: c.id },
+    });
+    expect(reparent.status()).toBe(200);
+    expect((await reparent.json()).full_path).toBe("並行C/並行A");
+  });
+
+  test("50段の階層は全てツリーに出て、末端を根にするのは拒否", async ({
+    request,
+  }) => {
+    await signup(request);
+    const nodes: Node[] = [];
+    let parentId: number | null = null;
+    for (let depth = 0; depth < 50; depth += 1) {
+      const node = await createNode(request, `階層${depth}`, parentId);
+      nodes.push(node);
+      parentId = node.id;
+    }
+    expect(nodes[49].full_path.split("/")).toHaveLength(50);
+
+    type TreeNode = Node & { children: TreeNode[] };
+    const tree = (await (
+      await request.get("/api/v1/relationships/tree")
+    ).json()) as TreeNode[];
+    let node: TreeNode | undefined = tree.find(
+      (entry) => entry.name === "階層0",
+    );
+    let depthCount = 0;
+    while (node) {
+      depthCount += 1;
+      node = node.children[0];
+    }
+    expect(depthCount).toBe(50);
+
+    // 根を末端の下へ付けると循環（子孫を親にする）
+    const cyclic = await request.patch(`/api/v1/relationships/${nodes[0].id}`, {
+      data: { parent_id: nodes[49].id },
+    });
+    expect(cyclic.status()).toBe(400);
+    expect(await cyclic.json()).toEqual({
+      detail: "Circular reference detected",
+    });
+
+    // 循環していないので、末端の削除はリーフとして成功する
+    expect(
+      (await request.delete(`/api/v1/relationships/${nodes[49].id}`)).status(),
+    ).toBe(204);
+  });
+
   test("他ユーザーのノードは 404", async ({ request }) => {
     await signup(request, "e2e-rel-a");
     const owned = await createNode(request, "ダミーA専用");

@@ -55,6 +55,8 @@ WITH RECURSIVE tree AS (
          t.id_path || c.id, t.name_path || c.name::text
   FROM relationships c JOIN tree t ON c.parent_id = t.id
   WHERE c.user_id = $1
+    AND NOT c.id = ANY(t.id_path)      -- 循環が混入しても止まる
+    AND t.depth < 100                   -- 深さ上限（異常時の保険）
 )
 SELECT id, parent_id, name, name_path FROM tree ORDER BY id_path
 ```
@@ -63,6 +65,18 @@ SELECT id, parent_id, name, name_path FROM tree ORDER BY id_path
   ルート判定と同じ）。兄弟は id 昇順（`ORDER BY id_path`）。
 - `full_path` は `name_path` を `/` で連結して作る（祖先を N+1 で辿らない）。
 - 循環参照の検出（`PATCH`）も再帰 CTE（`descendants`）で行う。
+
+## 並行更新（循環の防止）
+
+`PATCH` は **1 トランザクション**で「アドバイザリロック → 子孫判定 → 更新」を行う。
+
+- 先頭で `SELECT pg_advisory_xact_lock(980411, $user_id::int)` を取り、**同一ユーザーの所属更新を直列化**する
+  （トランザクション終了で自動解放。DDL・テーブルロック不要）。
+- これが無いと「A.parent=B」と「B.parent=A」を**同時に** PATCH したとき、両方が
+  「相手は子孫でない」と判定して **A↔B の循環**を作れる（実際に再現した）。
+- 子孫判定の CTE も `ARRAY[id]` のパスで再訪を防ぎ、深さ上限 100 で打ち切る
+  （循環データが混入していてもクエリが終わらない事態を避ける）。
+- テスト: `e2e/relationships-api.spec.ts` の「並行 PATCH でも循環を作れない」「50段の階層…」。
 
 ## エラー形
 
