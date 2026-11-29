@@ -180,3 +180,76 @@ jobs:
           docker logs fe 2>&1 | tail -5 || true
           docker inspect --format '{{.State.Health.Status}}' fe | grep -qx healthy
           docker rm -f fe
+
+  # ──────────────────────────────────────────────
+  # API E2E（タグ・所属・JSON 往復）: PostgreSQL 16 + pg_bigm の隔離 DB
+  # ──────────────────────────────────────────────
+  # 実装は `frontend/src/app/api/v1/**`。DB が要るのでここでだけ実行する。
+  # ダミーデータのみ（実在の名刺・連絡先は使わない）。
+  api-e2e:
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start PostgreSQL 16 + pg_bigm
+        run: |
+          set -eux
+          docker build -t namecard-pg ./docker/postgres
+          docker run -d --name pg \
+            -e POSTGRES_USER=namecard_user \
+            -e POSTGRES_PASSWORD=dummy \
+            -e POSTGRES_DB=namecard \
+            -p 127.0.0.1:5432:5432 \
+            namecard-pg postgres -c shared_preload_libraries=pg_bigm
+          for i in $(seq 1 30); do
+            docker exec pg pg_isready -U namecard_user -d namecard && break
+            sleep 2
+          done
+          docker exec pg pg_isready -U namecard_user -d namecard
+
+      - name: Apply migrations (0000 + 0001)
+        run: |
+          docker exec -i -e PGPASSWORD=dummy pg psql -U namecard_user -d namecard \
+            -v ON_ERROR_STOP=1 -f - < frontend/drizzle/0000_initial.sql
+          docker exec -i -e PGPASSWORD=dummy pg psql -U namecard_user -d namecard \
+            -v ON_ERROR_STOP=1 -f - < frontend/drizzle/0001_add_lower_trgm_indexes.sql
+
+      - name: Install pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: frontend/package.json
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+          cache-dependency-path: frontend/pnpm-lock.yaml
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Chromium for Playwright
+        working-directory: frontend
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run API E2E (tags / relationships / export-import)
+        working-directory: frontend
+        env:
+          DATABASE_URL: postgresql://namecard_user:dummy@127.0.0.1:5432/namecard
+          AUTH_SECRET: ci-dummy-auth-secret
+          SECRET_KEY: ci-dummy-secret-key
+          LEGACY_JWT_SWITCH_DATE: "2026-01-01"
+          IMAGE_DIR: ${{ github.workspace }}/frontend/uploads/images
+          OCR_PROVIDER: none
+        run: |
+          pnpm exec playwright test --project=chromium \
+            e2e/tags-api.spec.ts \
+            e2e/relationships-api.spec.ts \
+            e2e/export-import-api.spec.ts
+
+      - name: Dump server log on failure
+        if: failure()
+        run: docker logs pg 2>&1 | tail -50 || true

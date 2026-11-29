@@ -1,0 +1,162 @@
+{
+  "exported_at": "2026-11-29T13:20:39.578331+00:00",
+  "version": "1.0",
+  "relationships": [
+    {
+      "id": 61001,
+      "name": "ダミー商事",
+      "parent_id": null,
+      "full_path": "ダミー商事",
+      "created_at": "2026-11-29T13:20:39.578346+00:00",
+      "updated_at": "2026-11-29T13:20:39.578348+00:00"
+    },
+    {
+      "id": 61004,
+      "name": "ダミー財団",
+      "parent_id": null,
+      "full_path": "ダミー財団",
+      "created_at": "2026-11-29T13:20:39.578353+00:00",
+      "updated_at": "2026-11-29T13:20:39.578354+00:00"
+    },
+    {
+      "id": 61002,
+      "name": "営業部",
+      "parent_id": 61001,
+      "full_path": "ダミー商事/営業部",
+      "created_at": "2026-11-29T13:20:39.580937+00:00",
+      "updated_at": "2026-11-29T13:20:39.580944+00:00"
+    },
+    {
+      "id": 61003,
+      "name": "第一課",
+      "parent_id": 61002,
+      "full_path": "ダミー商事/営業部/第一課",
+      "created_at": "2026-11-29T13:20:39.582173+00:00",
+      "updated_at": "2026-11-29T13:20:39.582179+00:00"
+    }
+  ],
+  "tags": [
+    {
+      "id": 61001,
+      "name": "展示会",
+      "created_at": "2026-11-29T13:20:39.582183+00:00",
+      "updated_at": "2026-11-29T13:20:39.582185+00:00"
+    },
+    {
+      "id": 61002,
+      "name": "得意先",
+      "created_at": "2026-11-29T13:20:39.582187+00:00",
+      "updated_at": "2026-11-29T13:20:39.582189+00:00"
+    }
+  ],
+  "namecards": [
+    {
+      "id": 61001,
+      "user_id": 1,
+      "first_name": "太郎",
+      "last_name": "サンプル",
+      "first_name_kana": "タロウ",
+      "last_name_kana": "サンプル",
+      "company_name": "ダミー商事",
+      "department": "営業部",
+      "position": "課長",
+      "images": [
+        {
+          "id": 61001,
+          "image_path": "dummy/card1-front.webp",
+          "position": 0,
+          "created_at": "2026-11-29T13:20:39"
+        },
+        {
+          "id": 61002,
+          "image_path": "dummy/card1-back.webp",
+          "position": 1,
+          "created_at": "2026-11-29T13:20:39"
+        }
+      ],
+      "met_notes": "ダミー展示会で名刺交換",
+      "memo": "見積の相談あり",
+      "contact_methods": [
+        {
+          "id": 1,
+          "type": "email",
+          "value": "taro@example.test",
+          "is_primary": true
+        },
+        {
+          "id": 2,
+          "type": "tel",
+          "value": "03-0000-0001",
+          "is_primary": false
+        }
+      ],
+      "relationships": [
+        {
+          "id": 61003,
+          "name": "第一課",
+          "parent_id": 61002,
+          "full_path": "ダミー商事/営業部/第一課",
+          "created_at": "2026-11-29T13:20:39",
+          "updated_at": "2026-11-29T13:20:39"
+        }
+      ],
+      "tags": [
+        {
+          "id": 61001,
+          "name": "展示会",
+          "created_at": "2026-11-29T13:20:39",
+          "updated_at": "2026-11-29T13:20:39"
+        }
+      ],
+      "relationship_ids": [
+        61003
+      ],
+      "tag_ids": [
+        61001
+      ],
+      "created_at": "2026-11-29T13:20:39",
+      "updated_at": "2026-11-29T13:20:39"
+    },
+    {
+      "id": 61002,
+      "user_id": 1,
+      "first_name": "花子",
+      "last_name": "テスト",
+      "first_name_kana": null,
+      "last_name_kana": null,
+      "company_name": "ダミー財団",
+      "department": null,
+      "position": null,
+      "images": [],
+      "met_notes": null,
+      "memo": "100%ダミーのメモ",
+      "contact_methods": [],
+      "relationships": [
+        {
+          "id": 61004,
+          "name": "ダミー財団",
+          "parent_id": null,
+          "full_path": "ダミー財団",
+          "created_at": "2026-11-29T13:20:39",
+          "updated_at": "2026-11-29T13:20:39"
+        }
+      ],
+      "tags": [
+        {
+          "id": 61002,
+          "name": "得意先",
+          "created_at": "2026-11-29T13:20:39",
+          "updated_at": "2026-11-29T13:20:39"
+        }
+      ],
+      "relationship_ids": [
+        61004
+      ],
+      "tag_ids": [
+        61002
+      ],
+      "created_at": "2026-11-29T13:20:39",
+      "updated_at": "2026-11-29T13:20:39"
+    }
+  ]
+}

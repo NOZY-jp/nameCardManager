@@ -1,0 +1,90 @@
+# 所属（組織階層）API（Phase 5）
+
+FastAPI と並行稼働する Next.js 側の Route Handlers。認可は `src/lib/auth/guard.ts`。
+実装は `src/lib/relationships/service.ts`、full_path の計算は `src/lib/relationships/paths.ts`。
+
+## エンドポイント（既存 FastAPI と同一のパス・ステータス）
+
+| メソッド | パス | 内容 | ステータス |
+| --- | --- | --- | --- |
+| GET | `/api/v1/relationships` | **ルートノードのみ**（配列・id 昇順） | 200 |
+| GET | `/api/v1/relationships/tree` | ネストしたツリー（**再帰 CTE**） | 200 |
+| POST | `/api/v1/relationships` | 作成（`{name, parent_id?}`） | 201 / 400 / 422 |
+| GET | `/api/v1/relationships/{id}` | 詳細 | 200 / 404 |
+| PATCH | `/api/v1/relationships/{id}` | 部分更新（`name` / `parent_id`） | 200 / 400 / 404 |
+| DELETE | `/api/v1/relationships/{id}` | リーフ削除 | 204 / 400 / 404 |
+
+レスポンス（1 ノード）:
+
+```json
+{
+  "id": 1,
+  "name": "営業部",
+  "parent_id": 2,
+  "full_path": "ダミー商事/営業部",
+  "created_at": "2026-11-29T13:15:38.076000+00:00",
+  "updated_at": "2026-11-29T13:15:38.076000+00:00"
+}
+```
+
+ツリーの各ノードは上記に `"children": [...]` を加えた形（既存 `RelationshipTreeResponse` と同じ）。
+
+## 既存の挙動をそのまま引き継ぐ点
+
+- **`created_at` / `updated_at` は毎回リクエスト時刻**。`relationships` テーブルに時刻列が無く、
+  既存 FastAPI も `datetime.now(UTC)` を返している。形式は FastAPI の `isoformat()` と同じ
+  `+00:00`・マイクロ秒 6 桁（`src/lib/time.ts` の `isoNow()`）。
+- **子ノードを持つノードの削除は 400**。子の有無は既存と同じく**ユーザーで絞らず**に判定する。
+- **`PATCH` の `name` は空文字も許可**（既存は検証しない）。`POST` の空・空白のみは 422。
+
+## ツリー（再帰 CTE）
+
+`GET /tree` は 1 クエリで親子を取得する。
+
+```sql
+WITH RECURSIVE tree AS (
+  SELECT r.id, r.parent_id, r.name, 0 AS depth,
+         ARRAY[r.id] AS id_path, ARRAY[r.name]::text[] AS name_path
+  FROM relationships r
+  WHERE r.user_id = $1
+    AND (r.parent_id IS NULL
+         OR NOT EXISTS (SELECT 1 FROM relationships p
+                        WHERE p.id = r.parent_id AND p.user_id = $1))
+  UNION ALL
+  SELECT c.id, c.parent_id, c.name, t.depth + 1,
+         t.id_path || c.id, t.name_path || c.name::text
+  FROM relationships c JOIN tree t ON c.parent_id = t.id
+  WHERE c.user_id = $1
+)
+SELECT id, parent_id, name, name_path FROM tree ORDER BY id_path
+```
+
+- アンカーは「親が NULL」または「親が同一ユーザーに無い」ノード（既存 `_build_tree` の
+  ルート判定と同じ）。兄弟は id 昇順（`ORDER BY id_path`）。
+- `full_path` は `name_path` を `/` で連結して作る（祖先を N+1 で辿らない）。
+- 循環参照の検出（`PATCH`）も再帰 CTE（`descendants`）で行う。
+
+## エラー形
+
+| 条件 | ステータス | ボディ |
+| --- | --- | --- |
+| 未認証 | 401 | `{"detail":"Not authenticated"}` |
+| 存在しない・他ユーザーの ID | 404 | `{"detail":"Relationship not found"}` |
+| 自分自身を親にする / 子孫を親にする | 400 | `{"detail":"Circular reference detected"}` |
+| 存在しない・他ユーザーの `parent_id` | 400 | `{"detail":"Invalid parent_id"}` |
+| 子を持つノードの削除 | 400 | `{"detail":"Cannot delete node with children"}` |
+| `name` 欠落・型違い | 422 | `{"detail":[{type,loc,msg},…]}`（配列） |
+| 空白のみの名前（POST） | 422 | `{"detail":"Name must not be empty"}`（文字列） |
+
+## 検証
+
+```bash
+cd frontend
+pnpm exec tsc --noEmit
+pnpm exec vitest --run
+pnpm build
+
+# E2E（隔離 PostgreSQL + AUTH_SECRET + SECRET_KEY）
+DATABASE_URL=... AUTH_SECRET=dummy SECRET_KEY=dummy \
+  pnpm exec playwright test e2e/relationships-api.spec.ts
+```
