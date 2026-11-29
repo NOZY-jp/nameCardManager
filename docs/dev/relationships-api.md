@@ -55,8 +55,7 @@ WITH RECURSIVE tree AS (
          t.id_path || c.id, t.name_path || c.name::text
   FROM relationships c JOIN tree t ON c.parent_id = t.id
   WHERE c.user_id = $1
-    AND NOT c.id = ANY(t.id_path)      -- 循環が混入しても止まる
-    AND t.depth < 100                   -- 深さ上限（異常時の保険）
+    AND NOT c.id = ANY(t.id_path)      -- 循環が混入しても止まる（深さでは打ち切らない）
 )
 SELECT id, parent_id, name, name_path FROM tree ORDER BY id_path
 ```
@@ -68,13 +67,17 @@ SELECT id, parent_id, name, name_path FROM tree ORDER BY id_path
 
 ## 深さの上限（書き込み時検証）
 
-- 最大 **100 段**（根を深さ 1 とする）。超える書き込みは 400 `{"detail":"Maximum nesting depth exceeded"}`。
+- **操作 API だけ**に上限がある（最大 **100 段**、根を深さ 1 とする）。超える書き込みは 400 `{"detail":"Maximum nesting depth exceeded"}`。
   - `POST`: 「親の深さ + 1」が上限を超えると 400。
   - `PATCH`: 「新しい親の深さ + 1 + **自分のサブツリーの高さ**」で判定（サブツリーごと移動するため）。
 - **既存 FastAPI には無い制限**（追加した差分）。深さは再帰 CTE で実測する（`nodeDepth` / `subtreeHeight`）。
-- 循環判定（`isDescendant`）は**深さで打ち切らない**。打ち切ると深い階層で循環を見逃す（QA が 102 ノードで再現）。
-  停止はパス配列（`NOT id = ANY(path)`）で保証する。
-- `tree` の CTE の深さ条件は、循環データが混入したときの**保険**（書き込みで上限を守るため通常は到達しない）。
+- **`import` は上限なしで受け入れる**（旧 FastAPI 互換。往復互換を壊さない）。そのため 100 段を超える
+  データが入ることがある。その場合も:
+  - `GET /relationships/tree` と `GET /export/json` は**全件返す**（データを表示から消さない）
+  - そのデータへの **深さを増やす `PATCH` は 400**、**深さを減らす `PATCH`（根へ戻すなど）は 200**
+  - つまり既存データは壊さず、操作だけ制限する
+- 循環判定（`isDescendant`）も `tree` の CTE も、**深さでは打ち切らない**。打ち切ると深い階層で循環を
+  見逃す（QA が 102 ノードで再現）・深いデータが表示から消える。停止はパス配列（`NOT id = ANY(path)`）で保証する。
 
 ## 並行更新（循環の防止）
 
@@ -84,8 +87,7 @@ SELECT id, parent_id, name, name_path FROM tree ORDER BY id_path
   （トランザクション終了で自動解放。DDL・テーブルロック不要）。
 - これが無いと「A.parent=B」と「B.parent=A」を**同時に** PATCH したとき、両方が
   「相手は子孫でない」と判定して **A↔B の循環**を作れる（実際に再現した）。
-- 子孫判定の CTE も `ARRAY[id]` のパスで再訪を防ぎ、深さ上限 100 で打ち切る
-  （循環データが混入していてもクエリが終わらない事態を避ける）。
+- 子孫判定の CTE も `ARRAY[id]` のパスで再訪を防ぐ（**深さでは打ち切らない**。循環データが混入しても停止する）。
 - テスト: `e2e/relationships-api.spec.ts` の「並行 PATCH でも循環を作れない」「50段の階層…」。
 
 ## エラー形

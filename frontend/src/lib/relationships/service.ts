@@ -171,10 +171,9 @@ export async function buildTree(
       FROM relationships c
       JOIN tree t ON c.parent_id = t.id
       WHERE c.user_id = ${userId}
+        -- 停止はパス配列のガードだけで保証する。深さでは打ち切らない
+        -- （import で 100 段を超えるデータが入っても全件返す）。
         AND NOT c.id = ANY(t.id_path)
-        -- 深さ上限は書き込み時（POST / PATCH）に検証済み。ここは循環データが
-        -- 混入したときの保険で、正常なデータでは到達しない。
-        AND t.depth < ${MAX_DEPTH}
     )
     SELECT id, parent_id, name, name_path
     FROM tree

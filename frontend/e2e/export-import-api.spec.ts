@@ -306,6 +306,77 @@ test.describe("JSON エクスポート / インポート API", () => {
     expect(diffExports(before, after)).toEqual([]);
   });
 
+  test("101段のJSONは import でき、tree/export に全件出る（深さを増やす PATCH は 400）", async ({
+    request,
+  }) => {
+    test.setTimeout(180_000);
+    await signup(request);
+
+    // 101段の所属を JSON で取り込む（import は深さ上限をかけない = 旧 FastAPI 互換）
+    const relationships = Array.from({ length: 101 }, (_, index) => ({
+      id: 700_001 + index,
+      name: `深さ${index}`,
+      parent_id: index === 0 ? null : 700_001 + index - 1,
+    }));
+    const imported = await request.post("/api/v1/import/json", {
+      data: { version: "1.0", relationships, tags: [], namecards: [] },
+    });
+    expect(imported.status()).toBe(200);
+    expect((await imported.json()).imported.relationships).toBe(101);
+
+    // export に 101 件すべて入り、末端の full_path は 101 要素
+    const exported = await exportJson(request);
+    expect(exported.relationships).toHaveLength(101);
+    const idByName = new Map(
+      (
+        exported.relationships as unknown as Array<{
+          id: number;
+          name: string;
+          full_path: string;
+        }>
+      ).map((rel) => [rel.name, rel]),
+    );
+    const deepest = idByName.get("深さ100");
+    expect(deepest?.full_path.split("/")).toHaveLength(101);
+
+    // tree も 101 段すべて返す（切り捨てない）
+    type TreeNode = { name: string; children: TreeNode[] };
+    const tree = (await (
+      await request.get("/api/v1/relationships/tree")
+    ).json()) as TreeNode[];
+    let node: TreeNode | undefined = tree.find(
+      (entry) => entry.name === "深さ0",
+    );
+    let depthCount = 0;
+    while (node) {
+      depthCount += 1;
+      node = node.children[0];
+    }
+    expect(depthCount).toBe(101);
+
+    // 深さを増やす移動（無関係な根を最深の下へ）は 400
+    const extra = await (
+      await request.post("/api/v1/relationships", {
+        data: { name: "追加の根" },
+      })
+    ).json();
+    const deeper = await request.patch(`/api/v1/relationships/${extra.id}`, {
+      data: { parent_id: deepest?.id },
+    });
+    expect(deeper.status()).toBe(400);
+    expect(await deeper.json()).toEqual({
+      detail: "Maximum nesting depth exceeded",
+    });
+
+    // 深さを減らす移動（2段目を根へ）は成功する＝既存データを救える
+    const second = idByName.get("深さ1");
+    const rescued = await request.patch(`/api/v1/relationships/${second?.id}`, {
+      data: { parent_id: null },
+    });
+    expect(rescued.status()).toBe(200);
+    expect((await rescued.json()).parent_id).toBeNull();
+  });
+
   test("1,000件・10,000件の名刺で import / export の処理時間とサイズを計測", async ({
     request,
   }) => {

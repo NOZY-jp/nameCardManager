@@ -277,6 +277,9 @@ Next.js 単一アプリへの刷新（`docs/plans/nextjs-fullstack-rebuild.md`�
 ### Phase 6 切替チェックリスト（人の承認が必要）
 
 - [ ] nginx の `name_nozyjp` server ブロックに **`client_max_body_size 10M;` を追加**（現状は未指定＝1M）
+  > **JSON インポートのサイズ**（Phase 5 実測）: 1,000名刺で**約0.33MB**、10,000名刺で**約3.3MB**（レスポンスはそれぞれ約0.6MB・約6.1MB）。
+  > 画像は 10MB 制限だが、**JSON は `client_max_body_size` の影響を受ける**ため、現行の 1M のままだと 10,000件のインポートは **413**、1,000件は通る。
+  > 10M に上げれば 10,000件（約3.3MB）も通る。これを超える件数を想定するなら Phase 6 で上限値を再検討する。
 - [ ] `sudo nginx -t` → `sudo systemctl reload nginx`
 - [ ] **マージ前に** `.env` に **`AUTH_SECRET`**（`openssl rand -base64 32`、`SECRET_KEY` とは別値）・`DATABASE_URL`（`POSTGRES_PASSWORD` から組み立て）・`IMAGE_DIR` を設定し、`cut -d= -f1 .env | grep -E '^(AUTH_SECRET|DATABASE_URL|IMAGE_DIR)$'` と `docker compose config >/dev/null && echo OK` で確認する（未設定だと `docker compose build` の補間エラーで CD が失敗し、ロールバック＋再試行抑止30分になる）
 - [ ] `.env` / `.env.prod` に `DATABASE_URL` 用の `POSTGRES_PASSWORD`・`SECRET_KEY`・`VERTEX_*` を揃える（変数名は `.env.example`）
