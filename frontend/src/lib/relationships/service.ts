@@ -389,8 +389,7 @@ export async function updateRelationship(
   const db = getDb();
   return db.transaction(async (tx) => {
     // 第1キーは固定の名前空間、第2キーがユーザー（同時実行をユーザー単位で直列化）
-    // MUTATION CHECK: ロックを外すと並行テストが落ちることを確認する（この commit は戻す）
-    void userId;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(980411, ${userId}::int)`);
 
     const owned = await tx
       .select({
