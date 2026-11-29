@@ -325,7 +325,9 @@ test.describe("JSON エクスポート / インポート API", () => {
       relationships: [{ id: rel.id, name: "計測部署", parent_id: null }],
       tags: [{ id: tag.id, name: "計測タグ" }],
       namecards: Array.from({ length: 1000 }, (_, index) => ({
-        id: index + 1,
+        // 既存行の ID と衝突すると「既存 ID はスキップ」で取り込まれないため、
+        // 実データと重ならない範囲の ID を使ってインポート量そのものを測る。
+        id: 900_000 + index,
         last_name: `計測${index}`,
         first_name: "太郎",
         company_name: "ダミー商事",
