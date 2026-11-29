@@ -33,6 +33,11 @@ WORKDIR /app
 ENV NODE_ENV=production
 
 ENV NEXT_PUBLIC_API_BASE_URL=/api/v1
+# Next.js の standalone サーバーは `process.env.HOSTNAME` を bind アドレスに使う。
+# Docker は実行時に HOSTNAME をコンテナ ID（=コンテナ IP に解決される）で注入するため、
+# 未設定のままだと eth0 にだけ bind し、healthcheck の 127.0.0.1:3000 が ECONNREFUSED
+# になってコンテナが unhealthy になる。0.0.0.0 に固定する（compose 側でも明示）。
+ENV HOSTNAME=0.0.0.0
 # 本番は alpine（musl）。sharp は linuxmusl-x64 のネイティブ実装 + libvips を使う。
 ENV NEXT_TELEMETRY_DISABLED=1
 

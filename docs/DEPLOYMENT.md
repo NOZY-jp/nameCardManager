@@ -161,11 +161,18 @@ Phase 4（画像と OCR）のマージ直後、本番の frontend コンテナ�
 
 **`GEMINI_API_KEY` の供給元**: backend は `env_file: .env.prod` で受け取るが、frontend は `${GEMINI_API_KEY:-}`（**リポジトリ直下 `.env` から展開**）で受ける。`.env.prod` にしか入れていない場合、frontend 側では**空になる**。`OCR_PROVIDER=gemini` を使うなら `.env` にも同名で入れる（または frontend に `env_file` を付ける）。**`OCR_PROVIDER=none` の間は不要**（既定は `none`。Phase 6 の本番 OCR は Vertex なので、通常は `VERTEX_*` と `secrets/vertex-sa.json` だけを揃えればよい）。
 
+**HOSTNAME（bind アドレス / Phase 4c）**: Next.js の standalone サーバーは `process.env.HOSTNAME` を bind アドレスに使う。Docker は実行時に `HOSTNAME` をコンテナ ID で注入し、それがコンテナ IP に解決されるため、未設定だと **eth0 にだけ bind** してコンテナ内の `127.0.0.1:3000` が ECONNREFUSED になり、**healthcheck が unhealthy** になる（実際に起きた）。`docker-compose.yml` の `HOSTNAME=0.0.0.0`（と `frontend/Dockerfile` の `ENV HOSTNAME=0.0.0.0`）で `0.0.0.0:3000` に bind させる。compose 側は Docker が注入する値より優先させるための明示、Dockerfile 側は `docker run` 単体でも正しく bind するための既定値。
+
 **sharp と alpine（musl）**: 本番の frontend イメージは `node:22-alpine`（musl）で、sharp のネイティブ実装は `@img/sharp-linuxmusl-x64` と `@img/sharp-libvips-linuxmusl-x64` を使う。**Next.js の `standalone` 出力は libvips の共有ライブラリ（`libvips-cpp.so.*`）を含めない**ため、`frontend/Dockerfile` の runner ステージでビルド段の `@img/sharp-*`（musl のみ）を pnpm のレイアウトごとコピーし、`node -e "require('sharp')"` と WebP 変換の smoke test を**ビルド時に必ず実行**する（壊れたイメージは出荷できない）。CI も `frontend-image` ジョブで alpine の runner イメージをビルドし、コンテナ内で sharp のロード・WebP 変換・リサイズを確認する（glibc の CI ではこの不具合は検出できない）。
 
 **確認コマンド**（本番サーバー）:
 
 ```bash
+# 0. bind アドレスと healthcheck（HOSTNAME 未指定だと eth0 のみに bind して unhealthy になる）
+docker compose exec frontend printenv HOSTNAME        # 0.0.0.0 であること
+docker inspect --format '{{.State.Health.Status}}' $(docker compose ps -q frontend)   # healthy
+docker compose ps frontend   # STATUS が (healthy) か
+
 # 1. イメージ内で sharp（libvips）がロードできるか
 docker compose run --rm --entrypoint node frontend -e "console.log(require('sharp').versions.vips)"
 
@@ -275,6 +282,7 @@ Next.js 単一アプリへの刷新（`docs/plans/nextjs-fullstack-rebuild.md`�
 - [ ] `.env` / `.env.prod` に `DATABASE_URL` 用の `POSTGRES_PASSWORD`・`SECRET_KEY`・`VERTEX_*` を揃える（変数名は `.env.example`）
 - [ ] frontend イメージのビルドログに `sharp smoke ok:` が出ていることを確認（alpine/musl の libvips）
 - [ ] `docker compose ps frontend` が **healthy**・`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/api/v1/images/1` が **401**（500 なら `AUTH_SECRET` 未設定か sharp のロード失敗）
+- [ ] `docker compose ps` で **frontend が `(healthy)`** であることを確認する（`deploy.sh` はコンテナの Docker healthcheck を見ていないため、切替前にここで確認する。`docker inspect --format '{{.State.Health.Status}}' $(docker compose ps -q frontend)`）
 - [ ] `/api/` の転送先を新実装へ変更
 - [ ] 画像アップロード（1MB 超）が 413 にならないことを確認
 
