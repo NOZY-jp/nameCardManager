@@ -199,13 +199,15 @@ server {
     listen 80;
     server_name name.nozyjp.com;
 
-    # 注意: 現状の本番設定には client_max_body_size が無く、nginx 既定の 1M で
-    # 1MB 超のアップロードが 413 になる。Phase 6 で次を追加する（要承認）。
-    client_max_body_size 10M;   # 名刺画像のアップロード（アプリ側の上限と一致）
+    # 名刺画像のアップロード（アプリ側の上限と一致）。nginx 既定の 1M を引き上げる。
+    # 2026-11-30 の Phase 6 切替で追加済み（本番で実測: 2MB は通る／11MB は 413）。
+    client_max_body_size 10M;
 
-    # API → FastAPI（/api/v1 を含むパスをそのまま転送）
+    # API → Next.js Route Handlers（2026-11-30 に FastAPI:8000 から切替）
     location /api/ {
-        proxy_pass http://127.0.0.1:8000;
+        proxy_pass http://127.0.0.1:3001;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
         proxy_set_header Host $host;
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -233,11 +235,21 @@ server {
 
 設定変更時は `sudo nginx -t && sudo systemctl reload nginx`。Cloudflare 側のホスト名とトンネルのルーティングはダッシュボード側の設定が正で、リポジトリには保存していない。
 
+### Phase 6 切替の実施記録（2026-11-30）
+
+1. 本番 DB へ `frontend/drizzle/0001_add_lower_trgm_indexes.sql` を適用（`pg_trgm` 1.6・`gin_trgm_ops` 索引6本。既存データ 50 件は不変）。
+2. `client_max_body_size 10M;` を追加し、`/api/` の転送先を `127.0.0.1:8000`（FastAPI）から `127.0.0.1:3001`（Next.js）へ変更して `nginx -t` → `systemctl reload nginx`。
+3. 本番での実測（2026-11-30）:
+   - `GET /` 307、`GET /api/v1/namecards` 401、`POST /api/v1/auth/login`（誤認証）401
+   - レート制限: 同一クライアントから `X-Forwarded-For` を毎回変えても 5 回で **429**（`Retry-After` 付き）。サーバー内から直接叩いて `unknown` バケットを枯らした状態でも、Cloudflare 経由の正規クライアントは 401 のまま＝**キーは `CF-Connecting-IP`（真のクライアントIP）**
+   - 2MB のボディは 400（アプリまで到達）、11MB は **413**（nginx の 10M 上限）
+4. ロールバック: `/api/` の `proxy_pass` を `127.0.0.1:8000` へ戻して reload（バックアップはサーバーの `/root/name_nozyjp.conf.bak.<日時>`）。旧 FastAPI は1か月残す。
+
 ---
 
-## 刷新中の新旧同居（Phase 6 まで）
+## 刷新中の新旧同居（Phase 6 完了後）
 
-Next.js 単一アプリへの刷新（`docs/plans/nextjs-fullstack-rebuild.md`）は Phase 6 まで、現行の FastAPI と新しい Next サーバー実装が**同じ DB・同じホストで並行稼働**する。Phase 6 の切り替えは **nginx の upstream（`/api/` の転送先）を新実装へ向け直すだけ**で行い、DB や Cloudflare Tunnel は変更しない。切り替え後も旧 FastAPI イメージは1か月残し、問題があれば nginx を戻してロールバックする。
+Next.js 単一アプリへの刷新（`docs/plans/nextjs-fullstack-rebuild.md`）は **Phase 6（2026-11-30）で切り替え済み**。公開 API は Next.js の Route Handlers が受け、旧 FastAPI は**ロールバック用に1か月残す**（`/api/` の `proxy_pass` を `127.0.0.1:8000` へ戻せば即座に戻せる）。DB と Cloudflare Tunnel は変更していない。Python 実装の削除は Phase 7。
 
 ### 構成とポート
 
@@ -268,26 +280,28 @@ Next.js 単一アプリへの刷新（`docs/plans/nextjs-fullstack-rebuild.md`�
 | セッションCookieの日数 | — | `AUTH_SESSION_MAX_AGE_DAYS` | 既定 30 |
 | OCR 切替 | `OCR_PROVIDER=vertex` | `OCR_PROVIDER=vertex` | 同名で引き継ぐ |
 | Vertex 設定 | `VERTEX_PROJECT` / `VERTEX_LOCATION` / `VERTEX_MODEL` | 同じ | `gemini-3.1-flash-lite` |
-| 画像ディレクトリ | `IMAGE_DIR` | `IMAGE_DIR` | 既存の uploads を共用（webp/サムネイル）。アプリのアップロード上限は 10MB 固定。**現行 nginx は未指定＝既定 1M** のため、Phase 6 で `client_max_body_size 10M;` を追加する（要承認） |
+| 画像ディレクトリ | `IMAGE_DIR` | `IMAGE_DIR` | 既存の uploads を共用（webp/サムネイル）。アプリのアップロード上限は 10MB 固定。nginx は `client_max_body_size 10M;` を Phase 6（2026-11-30）で設定済み |
 | Vertex 認証 | `GOOGLE_APPLICATION_CREDENTIALS`（`secrets/vertex-sa.json` を `:ro` マウント） | 同じ | 鍵はファイルのまま |
 | API ベース URL | `NEXT_PUBLIC_API_BASE_URL` | 不要 | 同一オリジンの `/api/v1` へ寄せる |
 | OCR サービス | `OCR_SERVICE_URL` | 使わない | Phase 7 で削除 |
 | 旧 OCR 経路 | `GEMINI_API_KEY` / `AWS_*` / `BEDROCK_MODEL_ID` | 引き継がない | 本番は Vertex に統一 |
 
-### Phase 6 切替チェックリスト（人の承認が必要）
+### Phase 6 切替チェックリスト（2026-11-30 実施済み）
 
-- [ ] nginx の `name_nozyjp` server ブロックに **`client_max_body_size 10M;` を追加**（現状は未指定＝1M）
+> 実施記録は「nginx 設定」節の『Phase 6 切替の実施記録』を参照。以下は次回（別環境・再切替）のための手順として残す。
+
+- [x] nginx の `name_nozyjp` server ブロックに **`client_max_body_size 10M;` を追加**
   > **JSON インポートのサイズ**（Phase 5 実測）: 1,000名刺で**約0.33MB**、10,000名刺で**約3.3MB**（レスポンスはそれぞれ約0.6MB・約6.1MB）。
   > 画像は 10MB 制限だが、**JSON は `client_max_body_size` の影響を受ける**ため、現行の 1M のままだと 10,000件のインポートは **413**、1,000件は通る。
   > 10M に上げれば 10,000件（約3.3MB）も通る。これを超える件数を想定するなら Phase 6 で上限値を再検討する。
-- [ ] `sudo nginx -t` → `sudo systemctl reload nginx`
+- [x] `sudo nginx -t` → `sudo systemctl reload nginx`
 - [ ] **マージ前に** `.env` に **`AUTH_SECRET`**（`openssl rand -base64 32`、`SECRET_KEY` とは別値）・`DATABASE_URL`（`POSTGRES_PASSWORD` から組み立て）・`IMAGE_DIR` を設定し、`cut -d= -f1 .env | grep -E '^(AUTH_SECRET|DATABASE_URL|IMAGE_DIR)$'` と `docker compose config >/dev/null && echo OK` で確認する（未設定だと `docker compose build` の補間エラーで CD が失敗し、ロールバック＋再試行抑止30分になる）
 - [ ] `.env` / `.env.prod` に `DATABASE_URL` 用の `POSTGRES_PASSWORD`・`SECRET_KEY`・`VERTEX_*` を揃える（変数名は `.env.example`）
 - [ ] frontend イメージのビルドログに `sharp smoke ok:` が出ていることを確認（alpine/musl の libvips）
 - [ ] `docker compose ps frontend` が **healthy**・`curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3001/api/v1/images/1` が **401**（500 なら `AUTH_SECRET` 未設定か sharp のロード失敗）
 - [ ] `docker compose ps` で **frontend が `(healthy)`** であることを確認する（`deploy.sh` はコンテナの Docker healthcheck を見ていないため、切替前にここで確認する。`docker inspect --format '{{.State.Health.Status}}' $(docker compose ps -q frontend)`）
-- [ ] `/api/` の転送先を新実装へ変更
-- [ ] 画像アップロード（1MB 超）が 413 にならないことを確認
+- [x] `/api/` の転送先を新実装へ変更
+- [x] 画像アップロード（1MB 超）が 413 にならないことを確認（2MB は到達、11MB は 413）
 - [ ] **`db` イメージを再ビルドした場合**（`docker compose build db` は**短時間の DB 停止**を伴う）は、起動後に pg_bigm が生きていることを確認する（今回は `docker/postgres` を `with_llvm=no` でビルドするよう変えたため）:
   ```bash
   # 拡張のバージョン（既存は 1.2）
@@ -508,7 +522,7 @@ curl -sI https://name.nozyjp.com
 | アクセス制御 | Cloudflare 側で制御する（Tailscale 前提の閉域構成は廃止） |
 | CORS | `ALLOWED_ORIGINS` に公開オリジン（`https://name.nozyjp.com`）のみ許可 |
 | Swagger/ReDoc | `DEBUG=false` で無効化 |
-| アップロード | アプリは 10MB 固定。**現行 nginx は未指定＝既定 1M**（Phase 6 で `client_max_body_size 10M;` を追加。要承認） |
+| アップロード | アプリは 10MB 固定。nginx も `client_max_body_size 10M;`（Phase 6、2026-11-30 設定済み） |
 | `.env.prod` | Git 追跡外 |
 | 個人情報 | 名刺は実在の個人情報。バックアップを外部サービスへ置かない |
 
@@ -613,7 +627,7 @@ docker compose exec backend env | grep OCR_
 ### 画像アップロードが失敗する
 
 ```bash
-sudo nginx -T | grep client_max_body_size      # 未指定なら nginx 既定の 1M（10M が必要）
+sudo nginx -T | grep client_max_body_size      # 10M であること（未指定だと既定 1M）
 docker compose exec backend ls -la /app/uploads/images/
 docker volume ls | grep upload
 ```
