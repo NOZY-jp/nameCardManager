@@ -88,6 +88,38 @@ test.describe("認証レート制限", () => {
     expect(blocked.status()).toBe(429);
   });
 
+  test("CF-Connecting-IP が固定なら XFF を詐称しても 429 になる", async ({
+    request,
+  }) => {
+    const signupIp = dummyIpHeaders();
+    const email = uniqueEmail("e2e-ratelimit-cf");
+    await register(request, signupIp, email);
+
+    // 同じ CF-Connecting-IP で、X-Forwarded-For の先頭だけ毎回変える（詐称の想定）
+    const cfIp = "192.0.2.200";
+    for (let i = 0; i < DEFAULT_PER_MINUTE; i += 1) {
+      const response = await login(
+        request,
+        {
+          "cf-connecting-ip": cfIp,
+          "x-forwarded-for": `10.${i}.${i}.${i}, ${cfIp}`,
+        },
+        email,
+        "WrongPass!",
+      );
+      expect(response.status()).toBe(401);
+    }
+
+    const blocked = await login(
+      request,
+      { "cf-connecting-ip": cfIp, "x-forwarded-for": "9.9.9.9, 192.0.2.200" },
+      email,
+      "WrongPass!",
+    );
+    expect(blocked.status()).toBe(429);
+    expect(await blocked.json()).toEqual({ detail: "Too many requests" });
+  });
+
   test("別の IP は影響を受けない", async ({ request }) => {
     const signupIp = dummyIpHeaders();
     const heavyIp = dummyIpHeaders();

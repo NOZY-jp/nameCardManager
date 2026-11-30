@@ -98,19 +98,62 @@ describe("認証レート制限", () => {
     expect(trackedClientCount()).toBeLessThanOrEqual(MAX_TRACKED_CLIENTS);
   });
 
-  it("IP の解決は X-Forwarded-For の先頭 → X-Real-IP → unknown", () => {
+  it("CF-Connecting-IP を最優先する（XFF 先頭を詐称してもキーが変わらない）", () => {
+    const base = { "cf-connecting-ip": "203.0.113.9" };
     expect(
-      resolveClientIp(new Headers({ "x-forwarded-for": "1.2.3.4, 5.6.7.8" })),
-    ).toBe("1.2.3.4");
-    expect(resolveClientIp(new Headers({ "x-real-ip": "9.9.9.9" }))).toBe(
-      "9.9.9.9",
-    );
+      resolveClientIp(
+        new Headers({ ...base, "x-forwarded-for": "1.1.1.1, 203.0.113.9" }),
+      ),
+    ).toBe("203.0.113.9");
+    // XFF 先頭を毎回変えても同じキー（回避不能）
+    for (const spoof of ["9.9.9.9", "8.8.8.8", "7.7.7.7"]) {
+      expect(
+        resolveClientIp(
+          new Headers({ ...base, "x-forwarded-for": `${spoof}, 203.0.113.9` }),
+        ),
+      ).toBe("203.0.113.9");
+    }
+  });
+
+  it("CF ヘッダが無いときは X-Forwarded-For の末尾を使う", () => {
+    expect(
+      resolveClientIp(
+        new Headers({ "x-forwarded-for": "1.2.3.4, 10.0.0.1, 172.16.0.5" }),
+      ),
+    ).toBe("172.16.0.5");
+  });
+
+  it("CF が不正値なら XFF 末尾へフォールバックし、XFF も無効なら X-Real-IP → unknown", () => {
+    expect(
+      resolveClientIp(
+        new Headers({
+          "cf-connecting-ip": "not-an-ip",
+          "x-forwarded-for": "1.2.3.4, 198.51.100.7",
+        }),
+      ),
+    ).toBe("198.51.100.7");
+    expect(
+      resolveClientIp(
+        new Headers({ "cf-connecting-ip": "  ", "x-real-ip": "192.0.2.44" }),
+      ),
+    ).toBe("192.0.2.44");
     expect(resolveClientIp(new Headers())).toBe("unknown");
-    expect(resolveClientIp(new Headers({ "x-forwarded-for": "   " }))).toBe(
+    expect(resolveClientIp(new Headers({ "x-forwarded-for": "  ,  " }))).toBe(
       "unknown",
     );
+  });
+
+  it("長すぎる値は採用しない（戻り値は 64 文字以内）", () => {
+    const long = resolveClientIp(
+      new Headers({ "cf-connecting-ip": "a".repeat(200) }),
+    );
+    expect(long).toBe("unknown");
+    expect(long.length).toBeLessThanOrEqual(64);
+  });
+
+  it("IPv6 もそのままキーにできる", () => {
     expect(
-      resolveClientIp(new Headers({ "x-forwarded-for": "a".repeat(200) })),
-    ).toHaveLength(64);
+      resolveClientIp(new Headers({ "cf-connecting-ip": "2001:db8::1" })),
+    ).toBe("2001:db8::1");
   });
 });

@@ -331,6 +331,9 @@ docker compose ps
 > `docker compose up -d --scale frontend=2` のように台数を増やすと制限がインスタンス単位に分かれるため、
 > スケールする場合は Redis 等の外部ストアへ移すこと（`X-Forwarded-For` が無いと全員 `unknown` 扱いになる点も注意）。
 > 上限は `.env` の `AUTH_RATE_LIMIT_PER_MINUTE` / `AUTH_RATE_LIMIT_PER_15_MINUTES` で変えられる。
+> クライアント IP は **`CF-Connecting-IP` を最優先**し、無ければ `X-Forwarded-For` の**末尾**を使う
+> （先頭はクライアントが詐称できるため使わない）。nginx 例の `$proxy_add_x_forwarded_for` はそのままでよい。
+> 前提として**オリジンは Cloudflare 経由のみ**に限定し、`127.0.0.1:3001`（frontend）を外部公開しないこと。
 
 ## 自動デプロイ（CD）
 

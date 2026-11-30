@@ -8,6 +8,7 @@
  *   最終アクセスが古いものから追い出す（Phase 4 の uploads Map と同じ方針）。
  *   複数インスタンスに増やす場合は外部ストア（Redis 等）へ移す必要がある。
  */
+import { isIP } from "node:net";
 import { NextResponse } from "next/server";
 
 /** 1 分あたりの上限（既定）。 */
@@ -59,14 +60,38 @@ export function rateLimitConfig(
   };
 }
 
-/** `X-Forwarded-For` の先頭 → `X-Real-IP` → `unknown`。長すぎる値は切り詰める。 */
+/**
+ * クライアント IP を決める。**信頼する経路**: client → Cloudflare → cloudflared → nginx → app。
+ *
+ * 1. `CF-Connecting-IP` … Cloudflare が**上書き**するため詐称できない（本番の唯一の真の送信元）。
+ * 2. `X-Forwarded-For` の**末尾** … 直近のプロキシが追記した値。**先頭はクライアントが自由に
+ *    設定できる**（`$proxy_add_x_forwarded_for` は既存値を残して末尾に追記する）ので使わない。
+ * 3. `X-Real-IP`、最後に `unknown`。
+ *
+ * 前提: オリジン（app）を直接公開しないこと。nginx の `$remote_addr` は cloudflared 経由だと
+ * 127.0.0.1 になるため、IP の判定は上記ヘッダに依存する。値は IPv4/IPv6 として妥当なものだけ採用し、
+ * 不正・空・長すぎる値は次の候補へフォールバックする。
+ */
 export function resolveClientIp(headers: Headers): string {
+  const cf = headers.get("cf-connecting-ip")?.trim();
+  if (cf && isIp(cf)) return cf.slice(0, MAX_IP_LENGTH);
+
   const forwarded = headers.get("x-forwarded-for");
-  const first = forwarded?.split(",")[0]?.trim();
-  const candidate =
-    first && first !== "" ? first : (headers.get("x-real-ip")?.trim() ?? "");
-  const ip = candidate === "" ? "unknown" : candidate;
-  return ip.slice(0, MAX_IP_LENGTH);
+  const hops = (forwarded ?? "")
+    .split(",")
+    .map((hop) => hop.trim())
+    .filter((hop) => hop !== "");
+  const last = hops[hops.length - 1];
+  if (last && isIp(last)) return last.slice(0, MAX_IP_LENGTH);
+
+  const real = headers.get("x-real-ip")?.trim();
+  if (real && isIp(real)) return real.slice(0, MAX_IP_LENGTH);
+
+  return "unknown";
+}
+
+function isIp(value: string): boolean {
+  return isIP(value) !== 0;
 }
 
 export type RateLimitResult =
