@@ -35,6 +35,41 @@ Cookie 属性（`src/lib/auth/config.ts`）:
 | `JWT_EXPIRE_MINUTES` | 本文 `access_token` の有効分数（既定 60） |
 | `LEGACY_JWT_SWITCH_DATE` | 切替日（`YYYY-MM-DD`）。未設定なら旧 JWT を受理しない |
 | `LEGACY_JWT_GRACE_DAYS` | 互換期間の日数（既定 14） |
+| `AUTH_RATE_LIMIT_PER_MINUTE` | 認証 API のレート制限（1 分あたりの上限。既定 5） |
+| `AUTH_RATE_LIMIT_PER_15_MINUTES` | 認証 API のレート制限（15 分あたりの上限。既定 20） |
+
+## レート制限（`POST /api/v1/auth/login` / `register`）
+
+実装: `src/lib/auth/rate-limit.ts`。
+
+| 項目 | 仕様 |
+| --- | --- |
+| キー | クライアント IP。**`CF-Connecting-IP`** → `X-Forwarded-For` の**末尾** → `X-Real-IP` → `unknown`（IPv4/IPv6 として妥当な値だけ採用、64 文字上限） |
+| 窓 | スライディングウィンドウ 2 本（**1 分** / **15 分**） |
+| 既定値 | 1 分 **5 回**、15 分 **20 回**（環境変数で変更可） |
+| 数えるもの | **成功・失敗の両方**（ブルートフォース対策。401 でもカウントする） |
+| 超過時 | **429** `{"detail":"Too many requests"}` ＋ `Retry-After`（秒） |
+| ストア | **プロセス内**（`globalThis` の Map。単一インスタンス前提）。最大 **10,000 IP** を追跡し、超過時は最終アクセスが古いものから追い出す。IP ごとの履歴も上限件数で打ち切る |
+| 拒否時の記録 | しない（拒否で待ち時間が延びないようにする） |
+
+- レート制限は `/api/v1/*` のうち **認証の 2 エンドポイントだけ**に適用する（既存 FastAPI の挙動は変えない）。
+### キーの決定順と信頼する経路
+
+```
+client → Cloudflare → cloudflared → nginx(127.0.0.1:80) → app
+```
+
+1. **`CF-Connecting-IP`** … Cloudflare が**上書き**するためクライアントは詐称できない。本番の唯一の真の送信元。
+2. **`X-Forwarded-For` の末尾** … 直近のプロキシが追記した値。**先頭はクライアントが自由に設定できる**
+   （nginx の `$proxy_add_x_forwarded_for` は既存値を残して末尾に追記する）ため**使わない**。
+   先頭を使うと `X-Forwarded-For` を毎回変えるだけでレート制限を回避できる（QA が指摘・実際に成立した）。
+3. `X-Real-IP` → 4. `unknown`（ヘッダが無い・不正な場合）。
+
+- **前提: オリジン（app）を直接公開しないこと。** cloudflared 経由のため nginx の `$remote_addr` は
+  127.0.0.1 になり、IP の判定は上記ヘッダだけに依存する。オリジンへ直接到達できる経路を作ると
+  `CF-Connecting-IP` を詐称できるので、`127.0.0.1:3001` を外部公開しない。
+- `X-Forwarded-For` を付与しない経路では全員が `unknown` 扱い（同一バケット）になる。
+- **複数インスタンスに増やすと制限がインスタンスごとに分かれる**。スケール時は Redis 等の外部ストアに移す（要設計）。
 
 ## 旧 JWT の互換（Phase 6）
 
